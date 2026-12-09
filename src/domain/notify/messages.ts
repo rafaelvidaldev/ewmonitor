@@ -1,0 +1,120 @@
+import type { AlertAction } from "../types.js";
+
+export interface NotificationMessage {
+  title: string;
+  body: string;
+}
+
+export interface MessageContext {
+  plantName?: string;
+  city?: string;
+}
+
+function formatSoc(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return `${Math.round(value)}%`;
+  }
+  return null;
+}
+
+export function formatAlertMessage(
+  action: AlertAction,
+  ctx: MessageContext = {}
+): NotificationMessage {
+  const plantLabel = ctx.plantName ?? "sua usina";
+  const cityLabel =
+    ctx.city ??
+    action.city ??
+    (typeof action.data.city === "string" ? action.data.city : "a região");
+
+  if (action.kind === "open") {
+    switch (action.type) {
+      case "grid_outage": {
+        const soc = formatSoc(action.data.batterySoc);
+        return {
+          title: "Sem energia da Celesc",
+          body: soc
+            ? `Sem energia da Celesc. Sua casa está na bateria (${soc}).`
+            : "Sem energia da Celesc. Sua casa está na bateria.",
+        };
+      }
+      case "low_battery_backup": {
+        const soc = formatSoc(action.data.batterySoc);
+        return {
+          title: "Bateria baixa no backup",
+          body: soc
+            ? `Bateria baixa (${soc}) sem energia da Celesc. Economize energia.`
+            : "Bateria baixa sem energia da Celesc. Economize energia.",
+        };
+      }
+      case "no_communication": {
+        const mins =
+          typeof action.data.silenceMinutes === "number"
+            ? `${action.data.silenceMinutes} min`
+            : "mais de 30 min";
+        return {
+          title: "Usina sem comunicação",
+          body: `${plantLabel} está sem enviar dados há ${mins}. Verifique a internet do local.`,
+        };
+      }
+      case "inverter_fault":
+        return {
+          title: "Falha no inversor",
+          body: `Detectamos uma falha no inversor de ${plantLabel}. A equipe da EnergieWende foi avisada.`,
+        };
+      case "zero_generation":
+        return {
+          title: "Sem geração solar",
+          body: `${plantLabel} está sem gerar energia solar no horário de sol.`,
+        };
+      case "regional_outage": {
+        const count =
+          typeof action.data.affectedCount === "number"
+            ? action.data.affectedCount
+            : 3;
+        const win =
+          typeof action.data.windowMinutes === "number"
+            ? action.data.windowMinutes
+            : 15;
+        return {
+          title: `Queda regional em ${cityLabel}`,
+          body: `${count} usinas em ${cityLabel} ficaram sem energia da Celesc ou offline nos últimos ${win} min.`,
+        };
+      }
+    }
+  }
+
+  // Resolution / recovery messages
+  switch (action.type) {
+    case "grid_outage":
+      return {
+        title: "Energia da Celesc voltou",
+        body: `A energia da Celesc voltou ao normal em ${plantLabel}.`,
+      };
+    case "low_battery_backup":
+      return {
+        title: "Bateria normalizada",
+        body: `O nível de bateria de ${plantLabel} voltou ao normal.`,
+      };
+    case "no_communication":
+      return {
+        title: "Comunicação restabelecida",
+        body: `${plantLabel} voltou a enviar dados normalmente.`,
+      };
+    case "inverter_fault":
+      return {
+        title: "Inversor normalizado",
+        body: `O inversor de ${plantLabel} voltou a operar normalmente.`,
+      };
+    case "zero_generation":
+      return {
+        title: "Geração solar retomada",
+        body: `${plantLabel} voltou a gerar energia solar.`,
+      };
+    case "regional_outage":
+      return {
+        title: `Queda regional normalizada (${cityLabel})`,
+        body: `As usinas de ${cityLabel} voltaram ao normal.`,
+      };
+  }
+}
