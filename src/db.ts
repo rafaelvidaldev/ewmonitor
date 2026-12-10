@@ -1,4 +1,4 @@
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { neonEnv } from "./env.js";
 
 // Use pooled DATABASE_URL with node-postgres Pool for long-running Node servers
@@ -45,4 +45,29 @@ export async function getAuthUserById(userId: string): Promise<{
   ]);
 
   return rows[0] ?? null;
+}
+
+/**
+ * Executes a callback inside a transaction scoped to `monitor_app` (NOBYPASSRLS)
+ * with `app.user_id` set to the verified Neon Auth user UUID.
+ * Guarantees PostgreSQL RLS is enforced on every query.
+ */
+export async function withUserRls<T>(
+  userId: string,
+  fn: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL ROLE monitor_app");
+    await client.query("SELECT set_config('app.user_id', $1, true)", [userId]);
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }

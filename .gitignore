@@ -1,6 +1,10 @@
 .neon
 node_modules/
 dist/
+.expo/
 .env
 .env.local
 .env.*.local
+apps/*/node_modules/
+apps/*/dist/
+apps/*/.expo/

@@ -1,13 +1,40 @@
 import http from "node:http";
 import { PORT } from "./env.js";
-import { checkDbHealth, getAuthUserById, pool } from "./db.js";
-import { authBaseUrl, authClient, authJwksUrl, verifyBearerToken } from "./auth.js";
+import { checkDbHealth, getAuthUserById, pool, withUserRls } from "./db.js";
+import {
+  authBaseUrl,
+  authClient,
+  authJwksUrl,
+  verifyBearerToken,
+} from "./auth.js";
+import { DEFAULT_ALERT_PARAMS } from "./domain/alerts/params.js";
+import type { ProviderKind } from "./domain/types.js";
+import { runCollector } from "./services/collect.js";
+import { createProviderAdapter } from "./services/provider-factory.js";
+import {
+  decryptCredentialPayload,
+  encryptCredentialPayload,
+} from "./services/secrets.js";
+
+function setCorsHeaders(res: http.ServerResponse, origin?: string): void {
+  res.setHeader("access-control-allow-origin", origin ?? "*");
+  res.setHeader(
+    "access-control-allow-methods",
+    "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+  );
+  res.setHeader(
+    "access-control-allow-headers",
+    "content-type, authorization, x-cron-secret"
+  );
+}
 
 function sendJson(
   res: http.ServerResponse,
   statusCode: number,
-  body: unknown
+  body: unknown,
+  origin?: string
 ): void {
+  setCorsHeaders(res, origin);
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
@@ -16,7 +43,9 @@ function sendJson(
   res.end(payload);
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(
+  req: http.IncomingMessage
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
@@ -26,98 +55,733 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
+async function authenticateRequest(
+  req: http.IncomingMessage
+): Promise<{ userId: string; email: string | null } | null> {
+  const header = req.headers.authorization ?? "";
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  if (!match) return null;
+
+  try {
+    const payload = await verifyBearerToken(match[1]);
+    if (typeof payload.sub !== "string" || !payload.sub) return null;
+    return {
+      userId: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function requireTenantAdmin(
+  userId: string,
+  tenantId: string
+): Promise<boolean> {
+  const res = await pool.query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM monitor.members
+       WHERE tenant_id = $1 AND user_id = $2 AND role = 'admin'
+     ) AS ok`,
+    [tenantId, userId]
+  );
+  return Boolean(res.rows[0]?.ok);
+}
+
 export function createServer(): http.Server {
   return http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const origin = req.headers.origin;
+    const url = new URL(
+      req.url ?? "/",
+      `http://${req.headers.host ?? "localhost"}`
+    );
+
+    if (method === "OPTIONS") {
+      setCorsHeaders(res, origin);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
 
     try {
+      // ------------------------------------------------------------------
+      // Public health & auth proxy routes
+      // ------------------------------------------------------------------
       if (method === "GET" && url.pathname === "/health") {
         const db = await checkDbHealth();
-        sendJson(res, 200, {
-          status: "ok",
-          services: {
-            postgres: db,
-            auth: {
-              baseUrl: authBaseUrl,
-              jwksUrl: authJwksUrl,
+        sendJson(
+          res,
+          200,
+          {
+            status: "ok",
+            services: {
+              postgres: db,
+              auth: { baseUrl: authBaseUrl, jwksUrl: authJwksUrl },
             },
           },
-        });
+          origin
+        );
         return;
       }
 
       if (method === "POST" && url.pathname === "/auth/sign-up") {
         const body = await readJsonBody(req);
-        const email = String(body.email ?? "");
-        const password = String(body.password ?? "");
-        const name = String(body.name ?? "");
-        const result = await authClient.signUp.email({ email, password, name });
+        const result = await authClient.signUp.email({
+          email: String(body.email ?? ""),
+          password: String(body.password ?? ""),
+          name: String(body.name ?? ""),
+        });
         if (result.error) {
-          sendJson(res, 400, { error: result.error });
+          sendJson(res, 400, { error: result.error }, origin);
           return;
         }
-        sendJson(res, 201, { data: result.data });
+        sendJson(res, 201, { data: result.data }, origin);
         return;
       }
 
       if (method === "POST" && url.pathname === "/auth/sign-in") {
         const body = await readJsonBody(req);
-        const email = String(body.email ?? "");
-        const password = String(body.password ?? "");
-        const result = await authClient.signIn.email({ email, password });
-        if (result.error) {
-          sendJson(res, 401, { error: result.error });
-          return;
-        }
-        sendJson(res, 200, { data: result.data });
-        return;
-      }
-
-      if (method === "GET" && url.pathname === "/me") {
-        const header = req.headers.authorization ?? "";
-        const match = /^Bearer\s+(.+)$/i.exec(header);
-        if (!match) {
-          sendJson(res, 401, { error: "Unauthorized: missing Bearer token" });
-          return;
-        }
-
-        let payload;
-        try {
-          payload = await verifyBearerToken(match[1]);
-        } catch (err) {
-          sendJson(res, 401, {
-            error: "Unauthorized: invalid token",
-            detail: err instanceof Error ? err.message : String(err),
-          });
-          return;
-        }
-
-        const userId = typeof payload.sub === "string" ? payload.sub : "";
-        const dbUser = userId ? await getAuthUserById(userId) : null;
-
-        sendJson(res, 200, {
-          authenticated: true,
-          sub: payload.sub,
-          email: payload.email ?? dbUser?.email ?? null,
-          user: dbUser,
+        const signInRes = await fetch(`${authBaseUrl}/sign-in/email`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: origin ?? `http://127.0.0.1:${PORT}`,
+          },
+          body: JSON.stringify({
+            email: String(body.email ?? ""),
+            password: String(body.password ?? ""),
+          }),
         });
+        const signInJson = (await signInRes.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        if (!signInRes.ok) {
+          sendJson(res, 401, { error: signInJson }, origin);
+          return;
+        }
+
+        // Mint short-lived JWT so web/mobile clients can call Bearer APIs directly
+        const getSetCookie = (
+          signInRes.headers as unknown as { getSetCookie?: () => string[] }
+        ).getSetCookie;
+        const cookies = (getSetCookie ? getSetCookie.call(signInRes.headers) : [])
+          .map((c) => c.split(";")[0])
+          .join("; ");
+
+        let token: string | null = null;
+        if (cookies) {
+          const tokRes = await fetch(`${authBaseUrl}/token`, {
+            method: "GET",
+            headers: {
+              cookie: cookies,
+              origin: origin ?? `http://127.0.0.1:${PORT}`,
+            },
+          });
+          if (tokRes.ok) {
+            const tokJson = (await tokRes.json()) as { token?: string };
+            token = tokJson.token ?? null;
+          }
+        }
+
+        sendJson(res, 200, { data: signInJson, token }, origin);
         return;
       }
 
-      sendJson(res, 404, { error: "Not found" });
+      // ------------------------------------------------------------------
+      // Scheduled jobs (protected by CRON_SECRET header)
+      // ------------------------------------------------------------------
+      if (
+        method === "POST" &&
+        (url.pathname === "/api/jobs/collect" ||
+          url.pathname === "/api/jobs/purge")
+      ) {
+        const expected = process.env.CRON_SECRET;
+        const provided = req.headers["x-cron-secret"];
+        if (!expected || provided !== expected) {
+          sendJson(res, 401, { error: "Unauthorized job trigger" }, origin);
+          return;
+        }
+
+        if (url.pathname === "/api/jobs/collect") {
+          const summary = await runCollector({ db: pool });
+          sendJson(res, 200, summary, origin);
+          return;
+        }
+
+        const purgeRes = await pool.query<{ deleted: string }>(
+          "SELECT monitor.purge_old_readings(interval '90 days') AS deleted"
+        );
+        sendJson(
+          res,
+          200,
+          { deletedReadings: Number(purgeRes.rows[0]?.deleted ?? 0) },
+          origin
+        );
+        return;
+      }
+
+      // ------------------------------------------------------------------
+      // Authenticated routes (Bearer JWT via Neon Auth JWKS + Postgres RLS)
+      // ------------------------------------------------------------------
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        sendJson(
+          res,
+          401,
+          { error: "Unauthorized: valid Bearer token required" },
+          origin
+        );
+        return;
+      }
+
+      if (method === "GET" && (url.pathname === "/me" || url.pathname === "/api/me")) {
+        const dbUser = await getAuthUserById(auth.userId);
+        const memberships = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `SELECT m.tenant_id, m.role, t.name AS tenant_name, t.slug AS tenant_slug
+             FROM monitor.members m
+             JOIN monitor.tenants t ON t.id = m.tenant_id`
+          );
+          return r.rows;
+        });
+
+        sendJson(
+          res,
+          200,
+          {
+            authenticated: true,
+            sub: auth.userId,
+            email: auth.email ?? dbUser?.email ?? null,
+            user: dbUser,
+            memberships,
+          },
+          origin
+        );
+        return;
+      }
+
+      // GET /api/plants — RLS returns only linked plants (cliente) or tenant plants (staff)
+      if (method === "GET" && url.pathname === "/api/plants") {
+        const plants = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `SELECT p.id, p.tenant_id, p.provider_account_id, p.provider_plant_id,
+                    p.name, p.kwp, p.kind, p.has_battery, p.city, p.timezone, p.active,
+                    pa.provider,
+                    lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
+                    lr.battery_soc, lr.grid_voltage_v, lr.grid_status, lr.work_mode,
+                    ed.generated_kwh AS today_kwh
+             FROM monitor.plants p
+             LEFT JOIN monitor.provider_accounts pa ON pa.id = p.provider_account_id
+             LEFT JOIN LATERAL (
+               SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
+               FROM monitor.readings
+               WHERE plant_id = p.id
+               ORDER BY ts DESC
+               LIMIT 1
+             ) lr ON true
+             LEFT JOIN monitor.energy_daily ed
+               ON ed.plant_id = p.id AND ed.day = CURRENT_DATE
+             ORDER BY p.name ASC`
+          );
+          return r.rows;
+        });
+        sendJson(res, 200, { plants }, origin);
+        return;
+      }
+
+      // GET /api/plants/:id — plant detail + today's readings + 30d daily energy + alerts
+      const plantDetailMatch = /^\/api\/plants\/([0-9a-f-]{36})$/i.exec(
+        url.pathname
+      );
+      if (method === "GET" && plantDetailMatch) {
+        const plantId = plantDetailMatch[1];
+        const detail = await withUserRls(auth.userId, async (client) => {
+          const plantRes = await client.query(
+            `SELECT id, tenant_id, provider_account_id, provider_plant_id, name, kwp, kind, has_battery, city, timezone, active
+             FROM monitor.plants WHERE id = $1`,
+            [plantId]
+          );
+          if (plantRes.rows.length === 0) return null;
+
+          const [readingsRes, dailyRes, alertsRes] = await Promise.all([
+            client.query(
+              `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
+               FROM monitor.readings
+               WHERE plant_id = $1 AND ts >= now() - interval '24 hours'
+               ORDER BY ts ASC`,
+              [plantId]
+            ),
+            client.query(
+              `SELECT day, generated_kwh, consumed_kwh, exported_kwh, imported_kwh
+               FROM monitor.energy_daily
+               WHERE plant_id = $1 AND day >= CURRENT_DATE - interval '30 days'
+               ORDER BY day ASC`,
+              [plantId]
+            ),
+            client.query(
+              `SELECT id, type, severity, status, opened_at, resolved_at, data
+               FROM monitor.alerts
+               WHERE plant_id = $1
+               ORDER BY opened_at DESC
+               LIMIT 30`,
+              [plantId]
+            ),
+          ]);
+
+          return {
+            plant: plantRes.rows[0],
+            readings: readingsRes.rows,
+            dailyEnergy: dailyRes.rows,
+            alerts: alertsRes.rows,
+          };
+        });
+
+        if (!detail) {
+          sendJson(res, 404, { error: "Plant not found" }, origin);
+          return;
+        }
+        sendJson(res, 200, detail, origin);
+        return;
+      }
+
+      // GET /api/alerts
+      if (method === "GET" && url.pathname === "/api/alerts") {
+        const alerts = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `SELECT a.id, a.tenant_id, a.plant_id, p.name AS plant_name, p.city AS plant_city,
+                    a.type, a.severity, a.status, a.opened_at, a.resolved_at, a.data
+             FROM monitor.alerts a
+             LEFT JOIN monitor.plants p ON p.id = a.plant_id
+             ORDER BY a.opened_at DESC
+             LIMIT 100`
+          );
+          return r.rows;
+        });
+        sendJson(res, 200, { alerts }, origin);
+        return;
+      }
+
+      // PATCH /api/alerts/:id (acknowledge / resolve — RLS enforces staff only)
+      const alertPatchMatch = /^\/api\/alerts\/([0-9a-f-]{36})$/i.exec(
+        url.pathname
+      );
+      if (method === "PATCH" && alertPatchMatch) {
+        const alertId = alertPatchMatch[1];
+        const body = await readJsonBody(req);
+        const nextStatus = String(body.status ?? "");
+        if (nextStatus !== "reconhecido" && nextStatus !== "resolvido") {
+          sendJson(
+            res,
+            400,
+            { error: "status must be 'reconhecido' or 'resolvido'" },
+            origin
+          );
+          return;
+        }
+
+        const updated = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `UPDATE monitor.alerts
+             SET status = $2,
+                 resolved_at = CASE WHEN $2 = 'resolvido' THEN now() ELSE resolved_at END
+             WHERE id = $1
+             RETURNING id, status, resolved_at`,
+            [alertId, nextStatus]
+          );
+          return r.rows[0] ?? null;
+        });
+
+        if (!updated) {
+          sendJson(
+            res,
+            404,
+            { error: "Alert not found or permission denied" },
+            origin
+          );
+          return;
+        }
+        sendJson(res, 200, { alert: updated }, origin);
+        return;
+      }
+
+      // POST /api/push-tokens & DELETE /api/push-tokens (self-only via RLS)
+      if (method === "POST" && url.pathname === "/api/push-tokens") {
+        const body = await readJsonBody(req);
+        const expoToken = String(body.expoToken ?? "").trim();
+        const platform = String(body.platform ?? "unknown").trim();
+        if (!expoToken) {
+          sendJson(res, 400, { error: "expoToken is required" }, origin);
+          return;
+        }
+
+        await withUserRls(auth.userId, async (client) => {
+          await client.query(
+            `INSERT INTO monitor.push_tokens (user_id, expo_token, platform, updated_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (user_id, expo_token) DO UPDATE SET platform = EXCLUDED.platform, updated_at = now()`,
+            [auth.userId, expoToken, platform]
+          );
+        });
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
+      // GET / PUT /api/alert-settings (self-only via RLS)
+      if (method === "GET" && url.pathname === "/api/alert-settings") {
+        const settings = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `SELECT type, enabled, quiet_start::text, quiet_end::text
+             FROM monitor.alert_settings
+             ORDER BY type ASC`
+          );
+          return r.rows;
+        });
+        sendJson(res, 200, { settings }, origin);
+        return;
+      }
+
+      if (method === "PUT" && url.pathname === "/api/alert-settings") {
+        const body = await readJsonBody(req);
+        const items = Array.isArray(body.settings) ? body.settings : [];
+        await withUserRls(auth.userId, async (client) => {
+          for (const item of items) {
+            const rec = item as Record<string, unknown>;
+            const type = String(rec.type ?? "");
+            if (!type) continue;
+            await client.query(
+              `INSERT INTO monitor.alert_settings (user_id, type, enabled, quiet_start, quiet_end)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (user_id, type) DO UPDATE SET
+                 enabled = EXCLUDED.enabled,
+                 quiet_start = EXCLUDED.quiet_start,
+                 quiet_end = EXCLUDED.quiet_end`,
+              [
+                auth.userId,
+                type,
+                Boolean(rec.enabled ?? true),
+                rec.quiet_start ? String(rec.quiet_start) : null,
+                rec.quiet_end ? String(rec.quiet_end) : null,
+              ]
+            );
+          }
+        });
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
+      // ------------------------------------------------------------------
+      // Admin-only Integrations & Management routes (never expose secrets!)
+      // ------------------------------------------------------------------
+      if (method === "GET" && url.pathname === "/api/integrations") {
+        const accounts = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `SELECT id, tenant_id, provider, label, base_url,
+                    (vault_secret_id IS NOT NULL) AS has_credentials,
+                    status, last_ok_at, last_error, created_at
+             FROM monitor.provider_accounts
+             ORDER BY created_at DESC`
+          );
+          return r.rows;
+        });
+        sendJson(res, 200, { accounts }, origin);
+        return;
+      }
+
+      // save-credential (admin only -> stores AES-256-GCM ciphertext in monitor.provider_secrets)
+      if (
+        method === "POST" &&
+        url.pathname === "/api/integrations/credentials"
+      ) {
+        const body = await readJsonBody(req);
+        const tenantId = String(body.tenantId ?? "");
+        const provider = String(body.provider ?? "") as ProviderKind;
+        const label = String(body.label ?? "").trim();
+        const baseUrl = body.baseUrl ? String(body.baseUrl).trim() : null;
+        const credentials = (body.credentials ?? {}) as Record<string, unknown>;
+
+        if (!tenantId || !provider || !label) {
+          sendJson(
+            res,
+            400,
+            { error: "tenantId, provider and label are required" },
+            origin
+          );
+          return;
+        }
+
+        const isAdmin = await requireTenantAdmin(auth.userId, tenantId);
+        if (!isAdmin) {
+          sendJson(res, 403, { error: "Admin role required" }, origin);
+          return;
+        }
+
+        const encrypted = encryptCredentialPayload(credentials);
+        const secretRes = await pool.query<{ id: string }>(
+          `INSERT INTO monitor.provider_secrets (encrypted_payload)
+           VALUES ($1) RETURNING id`,
+          [encrypted]
+        );
+        const secretId = secretRes.rows[0].id;
+
+        const accRes = await pool.query(
+          `INSERT INTO monitor.provider_accounts
+             (tenant_id, provider, label, base_url, vault_secret_id, status)
+           VALUES ($1, $2, $3, $4, $5, 'ok')
+           RETURNING id, tenant_id, provider, label, base_url, status, created_at`,
+          [tenantId, provider, label, baseUrl, secretId]
+        );
+
+        sendJson(res, 201, { account: accRes.rows[0] }, origin);
+        return;
+      }
+
+      // test-connection (admin only)
+      const testConnMatch =
+        /^\/api\/integrations\/([0-9a-f-]{36})\/test$/i.exec(url.pathname);
+      if (method === "POST" && testConnMatch) {
+        const accountId = testConnMatch[1];
+        const accRes = await pool.query<{
+          id: string;
+          tenant_id: string;
+          provider: ProviderKind;
+          base_url: string | null;
+          encrypted_payload: string | null;
+        }>(
+          `SELECT pa.id, pa.tenant_id, pa.provider, pa.base_url, ps.encrypted_payload
+           FROM monitor.provider_accounts pa
+           LEFT JOIN monitor.provider_secrets ps ON ps.id = pa.vault_secret_id
+           WHERE pa.id = $1`,
+          [accountId]
+        );
+        const acc = accRes.rows[0];
+        if (!acc) {
+          sendJson(res, 404, { error: "Provider account not found" }, origin);
+          return;
+        }
+        if (!(await requireTenantAdmin(auth.userId, acc.tenant_id))) {
+          sendJson(res, 403, { error: "Admin role required" }, origin);
+          return;
+        }
+        if (!acc.encrypted_payload) {
+          sendJson(res, 400, { error: "Account has no saved credentials" }, origin);
+          return;
+        }
+
+        try {
+          const decrypted = decryptCredentialPayload(acc.encrypted_payload);
+          const adapter = createProviderAdapter(acc, decrypted);
+          await adapter.testConnection();
+
+          await pool.query(
+            `UPDATE monitor.provider_accounts SET status = 'ok', last_ok_at = now(), last_error = NULL WHERE id = $1`,
+            [acc.id]
+          );
+          await pool.query(
+            `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
+             VALUES ($1, 'test-connection', true, 200, 'Connection OK')`,
+            [acc.id]
+          );
+          sendJson(res, 200, { ok: true }, origin);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Connection failed";
+          await pool.query(
+            `UPDATE monitor.provider_accounts SET status = 'erro', last_error = $2 WHERE id = $1`,
+            [acc.id, msg.slice(0, 500)]
+          );
+          await pool.query(
+            `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, message)
+             VALUES ($1, 'test-connection', false, $2)`,
+            [acc.id, msg.slice(0, 500)]
+          );
+          sendJson(res, 200, { ok: false, error: msg }, origin);
+        }
+        return;
+      }
+
+      // sync-plants (admin only)
+      const syncMatch =
+        /^\/api\/integrations\/([0-9a-f-]{36})\/sync-plants$/i.exec(
+          url.pathname
+        );
+      if (method === "POST" && syncMatch) {
+        const accountId = syncMatch[1];
+        const accRes = await pool.query<{
+          id: string;
+          tenant_id: string;
+          provider: ProviderKind;
+          base_url: string | null;
+          encrypted_payload: string | null;
+        }>(
+          `SELECT pa.id, pa.tenant_id, pa.provider, pa.base_url, ps.encrypted_payload
+           FROM monitor.provider_accounts pa
+           LEFT JOIN monitor.provider_secrets ps ON ps.id = pa.vault_secret_id
+           WHERE pa.id = $1`,
+          [accountId]
+        );
+        const acc = accRes.rows[0];
+        if (!acc) {
+          sendJson(res, 404, { error: "Provider account not found" }, origin);
+          return;
+        }
+        if (!(await requireTenantAdmin(auth.userId, acc.tenant_id))) {
+          sendJson(res, 403, { error: "Admin role required" }, origin);
+          return;
+        }
+        if (!acc.encrypted_payload) {
+          sendJson(res, 400, { error: "Account has no saved credentials" }, origin);
+          return;
+        }
+
+        const decrypted = decryptCredentialPayload(acc.encrypted_payload);
+        const adapter = createProviderAdapter(acc, decrypted);
+        const plants = await adapter.listPlants();
+
+        let upserted = 0;
+        for (const p of plants) {
+          await pool.query(
+            `INSERT INTO monitor.plants
+               (tenant_id, provider_account_id, provider_plant_id, name, kwp, kind, has_battery, city, lat, lng, timezone)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             ON CONFLICT (provider_account_id, provider_plant_id) DO UPDATE SET
+               name = EXCLUDED.name,
+               kwp = COALESCE(EXCLUDED.kwp, monitor.plants.kwp),
+               city = COALESCE(EXCLUDED.city, monitor.plants.city)`,
+            [
+              acc.tenant_id,
+              acc.id,
+              p.providerPlantId,
+              p.name,
+              p.kwp ?? null,
+              p.kind ?? "on_grid",
+              p.hasBattery ?? false,
+              p.city ?? null,
+              p.lat ?? null,
+              p.lng ?? null,
+              p.timezone ?? "America/Sao_Paulo",
+            ]
+          );
+          upserted += 1;
+        }
+
+        await pool.query(
+          `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
+           VALUES ($1, 'sync-plants', true, 200, $2)`,
+          [acc.id, `Synced ${upserted} plants`]
+        );
+
+        sendJson(res, 200, { ok: true, syncedCount: upserted }, origin);
+        return;
+      }
+
+      // GET /api/health-summary (staff)
+      if (method === "GET" && url.pathname === "/api/health-summary") {
+        const data = await withUserRls(auth.userId, async (client) => {
+          const [offlinePlants, erroredAccounts, regionalAlerts] =
+            await Promise.all([
+              client.query(
+                `SELECT p.id, p.name, p.city, lr.ts AS last_ts
+                 FROM monitor.plants p
+                 LEFT JOIN LATERAL (
+                   SELECT ts FROM monitor.readings WHERE plant_id = p.id ORDER BY ts DESC LIMIT 1
+                 ) lr ON true
+                 WHERE p.active = true AND (lr.ts IS NULL OR lr.ts < now() - interval '30 minutes')
+                 ORDER BY lr.ts ASC NULLS FIRST`
+              ),
+              client.query(
+                `SELECT id, provider, label, status, last_ok_at, last_error
+                 FROM monitor.provider_accounts
+                 WHERE status <> 'ok'`
+              ),
+              client.query(
+                `SELECT id, severity, status, opened_at, data
+                 FROM monitor.alerts
+                 WHERE type = 'regional_outage' AND status <> 'resolvido'
+                 ORDER BY opened_at DESC`
+              ),
+            ]);
+          return {
+            offlinePlants: offlinePlants.rows,
+            erroredAccounts: erroredAccounts.rows,
+            regionalAlerts: regionalAlerts.rows,
+          };
+        });
+        sendJson(res, 200, data, origin);
+        return;
+      }
+
+      // GET /api/alert-params (default parameters)
+      if (method === "GET" && url.pathname === "/api/alert-params") {
+        sendJson(res, 200, { params: DEFAULT_ALERT_PARAMS }, origin);
+        return;
+      }
+
+      // GET /api/customers & POST /api/customers/link (admin)
+      if (method === "GET" && url.pathname === "/api/customers") {
+        const rows = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `SELECT m.user_id, u.name, u.email, m.role,
+                    COALESCE(json_agg(json_build_object('plant_id', pc.plant_id, 'plant_name', p.name))
+                      FILTER (WHERE pc.plant_id IS NOT NULL), '[]') AS plants
+             FROM monitor.members m
+             JOIN neon_auth."user" u ON u.id = m.user_id
+             LEFT JOIN monitor.plant_customers pc ON pc.user_id = m.user_id
+             LEFT JOIN monitor.plants p ON p.id = pc.plant_id
+             WHERE m.role = 'cliente'
+             GROUP BY m.user_id, u.name, u.email, m.role
+             ORDER BY u.name ASC`
+          );
+          return r.rows;
+        });
+        sendJson(res, 200, { customers: rows }, origin);
+        return;
+      }
+
+      if (method === "POST" && url.pathname === "/api/customers/link") {
+        const body = await readJsonBody(req);
+        const plantId = String(body.plantId ?? "");
+        const customerUserId = String(body.userId ?? "");
+        if (!plantId || !customerUserId) {
+          sendJson(
+            res,
+            400,
+            { error: "plantId and userId are required" },
+            origin
+          );
+          return;
+        }
+
+        await withUserRls(auth.userId, async (client) => {
+          await client.query(
+            `INSERT INTO monitor.plant_customers (plant_id, user_id)
+             VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+            [plantId, customerUserId]
+          );
+        });
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
+      sendJson(res, 404, { error: "Not found" }, origin);
     } catch (err) {
-      sendJson(res, 500, {
-        error: "Internal server error",
-        detail: err instanceof Error ? err.message : String(err),
-      });
+      sendJson(
+        res,
+        500,
+        {
+          error: "Internal server error",
+          detail: err instanceof Error ? err.message : String(err),
+        },
+        origin
+      );
     }
   });
 }
 
 const isMain =
   process.argv[1] &&
-  (process.argv[1].endsWith("server.js") || process.argv[1].endsWith("server.ts"));
+  (process.argv[1].endsWith("server.js") ||
+    process.argv[1].endsWith("server.ts"));
 
 if (isMain) {
   const server = createServer();

@@ -9,6 +9,7 @@
     "dev": "tsx src/server.ts",
     "db:migrate": "tsx db/migrate.ts",
     "db:test:rls": "tsx db/run-rls-test.ts",
+    "job:collect": "tsx src/jobs/run-collect.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "tsx src/verify-e2e.ts"
