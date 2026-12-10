@@ -957,15 +957,15 @@ export function MonitoramentoModule() {
                   </span>
                 </div>
                 <p className="mt-2 text-xs text-slate-400">
-                  Soma diária de toda a frota ativa
+                  Soma diária de todas as usinas ativas
                 </p>
               </div>
 
-              {/* Card 3: Fleet Health Bar */}
+              {/* Card 3: Plants Status Bar */}
               <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 flex flex-col justify-between">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-slate-400">
-                    Saúde da Frota
+                    Status das Usinas
                   </span>
                   <span className="text-xs font-semibold text-emerald-400 tabular-nums">
                     {onlinePct}% online
