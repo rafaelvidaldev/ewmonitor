@@ -232,20 +232,17 @@ export function TvDashboard({
     <div className="min-h-screen w-full bg-[#050912] text-slate-100 flex flex-col justify-between p-6 lg:p-8 select-none">
       {/* Top TV Header */}
       <header className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-white/[0.08]">
-        <div className="flex items-center gap-4">
-          <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-emerald-400 font-extrabold text-xl">
-            EW
-          </div>
-          <div>
-            <div className="flex items-center gap-3">
-              <h1 className="text-3xl font-extrabold tracking-tight text-white">
-                EnergieWende
-              </h1>
-              <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                Central Solar Ao Vivo
-              </span>
-            </div>
-            <p className="text-sm text-slate-400 mt-0.5">
+        <div className="flex items-center gap-6">
+          <img
+            src="/logos/logo-dark.png"
+            alt="EnergieWende Energia Solar"
+            className="h-12 lg:h-14 w-auto object-contain"
+          />
+          <div className="pl-6 border-l border-white/[0.1]">
+            <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              Central Solar Ao Vivo
+            </span>
+            <p className="text-sm text-slate-400 mt-1.5">
               Videira / SC •{" "}
               {lastSyncedAt
                 ? `Última atualização às ${lastSyncedAt.toLocaleTimeString(

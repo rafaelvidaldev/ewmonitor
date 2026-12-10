@@ -748,17 +748,20 @@ export function MonitoramentoModule() {
           onSubmit={handleLogin}
           className="w-full max-w-md bg-[#0F172A] border border-white/[0.08] rounded-2xl p-8 space-y-6 shadow-2xl"
         >
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-emerald-400">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              EnergieWende • Videira/SC
+          <div className="space-y-3">
+            <img
+              src="/logos/logo-dark.png"
+              alt="EnergieWende Energia Solar"
+              className="h-11 w-auto object-contain"
+            />
+            <div className="pt-1">
+              <h1 className="text-xl font-bold tracking-tight text-white">
+                Painel de Monitoramento Solar
+              </h1>
+              <p className="text-sm text-slate-400 mt-0.5">
+                Acesse o painel operacional para acompanhar usinas e alertas.
+              </p>
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">
-              Monitoramento Solar
-            </h1>
-            <p className="text-sm text-slate-400">
-              Acesse o painel operacional para acompanhar usinas e alertas.
-            </p>
           </div>
 
           {authError && (
@@ -846,20 +849,19 @@ export function MonitoramentoModule() {
       {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#070B14]/85 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-sm">
-              EW
-            </div>
-            <div>
+          <div className="flex items-center gap-4">
+            <img
+              src="/logos/logo-dark.png"
+              alt="EnergieWende Energia Solar"
+              className="h-8 sm:h-9 w-auto object-contain"
+            />
+            <div className="hidden sm:block pl-4 border-l border-white/[0.08]">
               <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight text-white">
-                  EnergieWende
-                </h1>
-                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-300">
-                  Monitoramento
+                <span className="text-xs font-semibold text-slate-200">
+                  Monitoramento Solar
                 </span>
               </div>
-              <p className="text-xs text-slate-500">
+              <p className="text-[11px] text-slate-500">
                 {lastSyncedAt
                   ? `Atualizado às ${lastSyncedAt.toLocaleTimeString("pt-BR", {
                       hour: "2-digit",
