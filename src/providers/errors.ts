@@ -69,3 +69,29 @@ export function explainHuaweiError(params: {
   }
   return `Erro ao comunicar com a Huawei FusionSolar ${tech}${rawMessage ? `: ${rawMessage}` : "."}`;
 }
+
+export function explainFroniusError(params: {
+  endpoint: string;
+  httpStatus?: number;
+  rawMessage?: string;
+}): string {
+  const { endpoint, httpStatus, rawMessage } = params;
+  const tech = `(${endpoint}, HTTP ${httpStatus ?? "?"})`;
+
+  if (httpStatus === 401) {
+    return `Credenciais da Fronius Solar.web inválidas ou expiradas ${tech}. Verifique o AccessKeyId e o AccessKeyValue gerados em https://api-mgmt.solarweb.com/ (e usuário/senha Solar.web, se preenchidos) sem espaços extras.`;
+  }
+  if (httpStatus === 403) {
+    return `Acesso negado pela Fronius Solar.web ${tech}. Verifique se sua chave possui permissão ativa na Solar.web Query API (SWQAPI).`;
+  }
+  if (httpStatus === 404) {
+    return `Endpoint ou usina não encontrada na Fronius Solar.web ${tech}. Verifique se a Base URL está configurada como https://api.solarweb.com/swqapi.`;
+  }
+  if (httpStatus === 429) {
+    return `Limite de requisições da Fronius Solar.web atingido ${tech}. Aguarde alguns minutos antes de consultar novamente.`;
+  }
+  if (httpStatus !== undefined && httpStatus >= 500) {
+    return `Servidor da Fronius Solar.web temporariamente indisponível ${tech}. Tente novamente em alguns minutos.`;
+  }
+  return `Erro ao comunicar com a Fronius Solar.web ${tech}${rawMessage ? `: ${rawMessage}` : "."}`;
+}

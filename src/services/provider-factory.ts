@@ -1,6 +1,7 @@
 import type { FetchLike, ProviderAdapter } from "../domain/adapter.js";
 import type { ProviderKind } from "../domain/types.js";
 import { FoxEssAdapter } from "../providers/foxess.js";
+import { FroniusAdapter } from "../providers/fronius.js";
 import { HuaweiAdapter } from "../providers/huawei.js";
 
 export interface ProviderAccountRecord {
@@ -51,7 +52,27 @@ export function createProviderAdapter(
       });
     }
 
-    case "fronius":
+    case "fronius": {
+      const accessKeyId = String(decryptedCreds.accessKeyId ?? "").trim();
+      const accessKeyValue = String(decryptedCreds.accessKeyValue ?? "").trim();
+      const userId = decryptedCreds.userId
+        ? String(decryptedCreds.userId).trim()
+        : undefined;
+      const password = decryptedCreds.password
+        ? String(decryptedCreds.password)
+        : undefined;
+      if (!accessKeyId || !accessKeyValue) {
+        throw new Error(
+          "Credenciais Fronius Solar.web exigem AccessKeyId e AccessKeyValue."
+        );
+      }
+      return new FroniusAdapter({
+        baseUrl: account.base_url ?? undefined,
+        credentials: { accessKeyId, accessKeyValue, userId, password },
+        fetch: fetchImpl,
+      });
+    }
+
     case "hoymiles":
       throw new Error(
         `Provider '${account.provider}' is planned for Phase 2 and has no adapter yet.`

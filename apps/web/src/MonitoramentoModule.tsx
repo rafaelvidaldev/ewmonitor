@@ -364,7 +364,9 @@ export function MonitoramentoModule() {
   const [alertSeverityFilter, setAlertSeverityFilter] = useState("all");
 
   // New credential form
-  const [credProvider, setCredProvider] = useState<"huawei" | "foxess">("huawei");
+  const [credProvider, setCredProvider] = useState<
+    "huawei" | "foxess" | "fronius"
+  >("huawei");
   const [credLabel, setCredLabel] = useState("");
   const [credBaseUrl, setCredBaseUrl] = useState(
     "https://la5.fusionsolar.huawei.com/thirdData/"
@@ -372,6 +374,13 @@ export function MonitoramentoModule() {
   const [huaweiUser, setHuaweiUser] = useState("");
   const [huaweiCode, setHuaweiCode] = useState("");
   const [foxApiKey, setFoxApiKey] = useState("");
+  const [froniusBaseUrl, setFroniusBaseUrl] = useState(
+    "https://api.solarweb.com/swqapi"
+  );
+  const [froniusKeyId, setFroniusKeyId] = useState("");
+  const [froniusKeyValue, setFroniusKeyValue] = useState("");
+  const [froniusUserId, setFroniusUserId] = useState("");
+  const [froniusPassword, setFroniusPassword] = useState("");
 
   // Customer create + link forms
   const [newCustName, setNewCustName] = useState("");
@@ -516,7 +525,14 @@ export function MonitoramentoModule() {
       const credentials =
         credProvider === "huawei"
           ? { userName: huaweiUser, systemCode: huaweiCode }
-          : { apiKey: foxApiKey };
+          : credProvider === "foxess"
+            ? { apiKey: foxApiKey }
+            : {
+                accessKeyId: froniusKeyId,
+                accessKeyValue: froniusKeyValue,
+                ...(froniusUserId.trim() ? { userId: froniusUserId.trim() } : {}),
+                ...(froniusPassword ? { password: froniusPassword } : {}),
+              };
 
       await apiFetch("/api/integrations/credentials", {
         method: "POST",
@@ -528,7 +544,9 @@ export function MonitoramentoModule() {
           baseUrl:
             credProvider === "huawei"
               ? credBaseUrl
-              : "https://www.foxesscloud.com",
+              : credProvider === "foxess"
+                ? "https://www.foxesscloud.com"
+                : froniusBaseUrl,
           credentials,
         }),
       });
@@ -536,6 +554,10 @@ export function MonitoramentoModule() {
       setHuaweiUser("");
       setHuaweiCode("");
       setFoxApiKey("");
+      setFroniusKeyId("");
+      setFroniusKeyValue("");
+      setFroniusUserId("");
+      setFroniusPassword("");
       setStatusMessage("Credencial salva com segurança no cofre do servidor.");
       await loadAll(token);
     } catch (err) {
@@ -1161,6 +1183,7 @@ export function MonitoramentoModule() {
                   <option value="all">Todas as marcas</option>
                   <option value="huawei">Huawei</option>
                   <option value="foxess">Fox ESS</option>
+                  <option value="fronius">Fronius Solar.web</option>
                 </select>
                 <select
                   value={sortBy}
@@ -1337,12 +1360,15 @@ export function MonitoramentoModule() {
                     <select
                       value={credProvider}
                       onChange={(e) =>
-                        setCredProvider(e.target.value as "huawei" | "foxess")
+                        setCredProvider(
+                          e.target.value as "huawei" | "foxess" | "fronius"
+                        )
                       }
                       className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
                     >
                       <option value="huawei">Huawei FusionSolar</option>
                       <option value="foxess">Fox ESS (FoxCloud)</option>
+                      <option value="fronius">Fronius Solar.web (SWQAPI)</option>
                     </select>
                   </label>
                   <label className="text-xs">
@@ -1398,7 +1424,7 @@ export function MonitoramentoModule() {
                       </label>
                     </div>
                   </>
-                ) : (
+                ) : credProvider === "foxess" ? (
                   <label className="block text-xs">
                     <span className="text-slate-300 font-medium">
                       FoxCloud API Key (Instalador)
@@ -1411,6 +1437,72 @@ export function MonitoramentoModule() {
                       className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
                     />
                   </label>
+                ) : (
+                  <>
+                    <label className="block text-xs">
+                      <span className="text-slate-300 font-medium">
+                        Base URL Solar.web Query API
+                      </span>
+                      <input
+                        required
+                        value={froniusBaseUrl}
+                        onChange={(e) => setFroniusBaseUrl(e.target.value)}
+                        className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="text-xs">
+                        <span className="text-slate-300 font-medium">
+                          AccessKeyId (api-mgmt.solarweb.com)
+                        </span>
+                        <input
+                          required
+                          value={froniusKeyId}
+                          onChange={(e) => setFroniusKeyId(e.target.value)}
+                          placeholder="FKIA..."
+                          className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                      <label className="text-xs">
+                        <span className="text-slate-300 font-medium">
+                          AccessKeyValue
+                        </span>
+                        <input
+                          type="password"
+                          required
+                          value={froniusKeyValue}
+                          onChange={(e) => setFroniusKeyValue(e.target.value)}
+                          className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="text-xs">
+                        <span className="text-slate-400 font-medium">
+                          E-mail Solar.web (opcional p/ JWT)
+                        </span>
+                        <input
+                          type="email"
+                          value={froniusUserId}
+                          onChange={(e) => setFroniusUserId(e.target.value)}
+                          placeholder="opcional"
+                          className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                      <label className="text-xs">
+                        <span className="text-slate-400 font-medium">
+                          Senha Solar.web (opcional p/ JWT)
+                        </span>
+                        <input
+                          type="password"
+                          value={froniusPassword}
+                          onChange={(e) => setFroniusPassword(e.target.value)}
+                          placeholder="opcional"
+                          className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                    </div>
+                  </>
                 )}
 
                 <button
