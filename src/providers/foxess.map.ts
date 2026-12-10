@@ -1,0 +1,189 @@
+import type {
+  GridStatus,
+  NormalizedDailyEnergy,
+  NormalizedReading,
+  PlantRef,
+  WorkMode,
+} from "../domain/types.js";
+
+export interface FoxEssDeviceRaw {
+  deviceSN: string;
+  stationID?: string;
+  stationName?: string;
+  deviceType?: string;
+  status?: number;
+  hasBattery?: boolean;
+  hasPV?: boolean;
+  [key: string]: unknown;
+}
+
+export interface FoxEssRealDataItem {
+  variable: string;
+  name?: string;
+  unit?: string;
+  value: number | string | null;
+}
+
+export interface FoxEssRealQueryResult {
+  deviceSN?: string;
+  time?: string;
+  datas?: FoxEssRealDataItem[];
+  [key: string]: unknown;
+}
+
+export interface FoxEssReportItem {
+  variable: string;
+  unit?: string;
+  values?: Array<number | null>;
+}
+
+function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function toWatts(item: FoxEssRealDataItem | undefined): number | null {
+  if (!item) return null;
+  const num = toFiniteNumber(item.value);
+  if (num === null) return null;
+  const unit = (item.unit ?? "").trim().toLowerCase();
+  if (unit === "kw") return num * 1000;
+  return num;
+}
+
+export function mapFoxEssDeviceToPlantRef(raw: FoxEssDeviceRaw): PlantRef {
+  const hasBattery = Boolean(raw.hasBattery);
+  return {
+    // FoxCloud Open API queries real-time and report endpoints by deviceSN.
+    // stationID is preserved in `raw`.
+    providerPlantId: raw.deviceSN,
+    name: raw.stationName || raw.deviceSN,
+    kind: hasBattery ? "hybrid" : "on_grid",
+    hasBattery,
+    timezone: "America/Sao_Paulo",
+    raw,
+  };
+}
+
+/**
+ * Maps Fox ESS real-time variables to GridStatus & WorkMode.
+ *
+ * TODO(fixtures/foxess/*.json):
+ * - Confirm exact `runningState` / `workMode` values from real fixtures in
+ *   `fixtures/foxess/normal.json`, `backup.json`, `offline.json`, and `fault.json`.
+ * - Confirm whether `epsPower` / `RVolt === 0` or a specific `runningState` string
+ *   identifies backup mode (disjuntor da rede desligado) on EnergieWende's Fox ESS models.
+ */
+export function mapFoxEssStatus(
+  byVar: Map<string, FoxEssRealDataItem>,
+  deviceStatus?: number
+): {
+  gridStatus: GridStatus;
+  workMode: WorkMode;
+} {
+  // Per FoxCloud Open API device/list docs: status 3 = offline, 2 = fault, 1 = online
+  // TODO(fixtures/foxess/offline.json & fault.json): verify device status codes with real fixtures.
+  if (deviceStatus === 3) {
+    return { gridStatus: "unknown", workMode: "offline" };
+  }
+  if (deviceStatus === 2) {
+    return { gridStatus: "unknown", workMode: "fault" };
+  }
+
+  const runningState = String(byVar.get("runningState")?.value ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (runningState.includes("fault")) {
+    return { gridStatus: "unknown", workMode: "fault" };
+  }
+  if (runningState.includes("off-grid") || runningState.includes("eps") || runningState.includes("backup")) {
+    return { gridStatus: "off", workMode: "backup" };
+  }
+  if (runningState.includes("on-grid") || runningState.includes("normal")) {
+    return { gridStatus: "on", workMode: "normal" };
+  }
+
+  return { gridStatus: "unknown", workMode: "unknown" };
+}
+
+export function mapFoxEssRealQueryToReading(
+  sn: string,
+  result: FoxEssRealQueryResult,
+  now: Date = new Date()
+): NormalizedReading {
+  const byVar = new Map<string, FoxEssRealDataItem>();
+  for (const item of result.datas ?? []) {
+    byVar.set(item.variable, item);
+  }
+
+  const pvW = toWatts(byVar.get("pvPower"));
+  const loadW = toWatts(byVar.get("loadsPower"));
+
+  const gridImportW = toWatts(byVar.get("gridConsumptionPower"));
+  const gridExportW = toWatts(byVar.get("feedinPower"));
+  const gridW =
+    gridImportW !== null || gridExportW !== null
+      ? (gridImportW ?? 0) - (gridExportW ?? 0)
+      : null;
+
+  const batChargeW = toWatts(byVar.get("batChargePower"));
+  const batDischargeW = toWatts(byVar.get("batDischargePower"));
+  const batteryW =
+    batChargeW !== null || batDischargeW !== null
+      ? (batDischargeW ?? 0) - (batChargeW ?? 0)
+      : null;
+
+  const batterySoc = toFiniteNumber(byVar.get("SoC")?.value);
+  const gridVoltageV = toFiniteNumber(byVar.get("RVolt")?.value);
+
+  const { gridStatus, workMode } = mapFoxEssStatus(byVar);
+
+  const ts = result.time ? new Date(result.time) : now;
+  const validTs = Number.isNaN(ts.getTime()) ? now : ts;
+
+  return {
+    providerPlantId: sn,
+    ts: validTs,
+    pvW,
+    loadW,
+    gridW,
+    batteryW,
+    batterySoc,
+    gridVoltageV,
+    gridStatus,
+    workMode,
+    raw: result,
+  };
+}
+
+export function mapFoxEssReportToDailyEnergy(
+  sn: string,
+  day: string,
+  items: FoxEssReportItem[]
+): NormalizedDailyEnergy {
+  const sumVariable = (name: string): number | null => {
+    const found = items.find((i) => i.variable === name);
+    if (!found || !found.values || found.values.length === 0) return null;
+    const nums = found.values.filter(
+      (v): v is number => typeof v === "number" && Number.isFinite(v)
+    );
+    if (nums.length === 0) return null;
+    return Number(nums.reduce((acc, v) => acc + v, 0).toFixed(3));
+  };
+
+  // TODO(fixtures/foxess/daily.json): confirm variable names & units in report/query response.
+  return {
+    providerPlantId: sn,
+    day,
+    generatedKwh: sumVariable("generation"),
+    consumedKwh: sumVariable("loads"),
+    exportedKwh: sumVariable("feedin"),
+    importedKwh: sumVariable("gridConsumption"),
+    raw: items,
+  };
+}
