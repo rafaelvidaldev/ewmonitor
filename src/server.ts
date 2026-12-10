@@ -555,15 +555,67 @@ export function createServer(): http.Server {
       if (method === "GET" && url.pathname === "/api/integrations") {
         const accounts = await withUserRls(auth.userId, async (client) => {
           const r = await client.query(
-            `SELECT id, tenant_id, provider, label, base_url,
-                    (vault_secret_id IS NOT NULL) AS has_credentials,
-                    status, last_ok_at, last_error, created_at
-             FROM monitor.provider_accounts
-             ORDER BY created_at DESC`
+            `SELECT pa.id, pa.tenant_id, pa.provider, pa.label, pa.base_url,
+                    (pa.vault_secret_id IS NOT NULL) AS has_credentials,
+                    pa.status, pa.last_ok_at, pa.last_error, pa.created_at,
+                    (SELECT count(*)::int FROM monitor.plants p WHERE p.provider_account_id = pa.id) AS plant_count
+             FROM monitor.provider_accounts pa
+             ORDER BY pa.created_at DESC`
           );
           return r.rows;
         });
         sendJson(res, 200, { accounts }, origin);
+        return;
+      }
+
+      // DELETE /api/integrations/:accountId — admin only, only when account has 0 linked plants
+      const deleteAccMatch =
+        /^\/api\/integrations\/([0-9a-f-]{36})$/i.exec(url.pathname);
+      if (method === "DELETE" && deleteAccMatch) {
+        const accountId = deleteAccMatch[1];
+        const accRes = await pool.query<{
+          id: string;
+          tenant_id: string;
+          vault_secret_id: string | null;
+          plant_count: number;
+        }>(
+          `SELECT pa.id, pa.tenant_id, pa.vault_secret_id,
+                  (SELECT count(*)::int FROM monitor.plants p WHERE p.provider_account_id = pa.id) AS plant_count
+           FROM monitor.provider_accounts pa
+           WHERE pa.id = $1`,
+          [accountId]
+        );
+        const acc = accRes.rows[0];
+        if (!acc) {
+          sendJson(res, 404, { error: "Integração não encontrada." }, origin);
+          return;
+        }
+        if (!(await requireTenantAdmin(auth.userId, acc.tenant_id))) {
+          sendJson(res, 403, { error: "Admin role required" }, origin);
+          return;
+        }
+        if (acc.plant_count > 0) {
+          sendJson(
+            res,
+            409,
+            {
+              error: `Esta integração possui ${acc.plant_count} usina(s) vinculada(s) e não pode ser removida.`,
+            },
+            origin
+          );
+          return;
+        }
+
+        await pool.query("DELETE FROM monitor.provider_accounts WHERE id = $1", [
+          acc.id,
+        ]);
+        if (acc.vault_secret_id) {
+          await pool.query(
+            "DELETE FROM monitor.provider_secrets WHERE id = $1",
+            [acc.vault_secret_id]
+          );
+        }
+        sendJson(res, 200, { ok: true }, origin);
         return;
       }
 

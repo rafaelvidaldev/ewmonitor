@@ -30,6 +30,7 @@ interface ProviderAccount {
   status: "ok" | "erro" | "limite";
   last_ok_at: string | null;
   last_error: string | null;
+  plant_count?: number;
 }
 
 interface IntegrationLog {
@@ -566,6 +567,28 @@ export function MonitoramentoModule() {
       await loadAll(token);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "Erro ao importar");
+    }
+  }
+
+  async function handleDeleteAccount(acc: ProviderAccount) {
+    if (!token) return;
+    const confirmed = window.confirm(
+      `Remover a integração "${acc.label}" (${acc.provider.toUpperCase()})? As credenciais salvas também serão excluídas.`
+    );
+    if (!confirmed) return;
+
+    setStatusMessage(`Removendo integração "${acc.label}"...`);
+    try {
+      await apiFetch(`/api/integrations/${acc.id}`, {
+        method: "DELETE",
+        token,
+      });
+      setStatusMessage(`Integração "${acc.label}" removida com sucesso.`);
+      await loadAll(token);
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error ? err.message : "Erro ao remover integração"
+      );
     }
   }
 
@@ -1378,6 +1401,10 @@ export function MonitoramentoModule() {
                         <span className="text-[11px] uppercase px-2 py-0.5 rounded-md bg-white/[0.06] text-slate-300">
                           {acc.provider}
                         </span>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {acc.plant_count ?? 0}{" "}
+                          {(acc.plant_count ?? 0) === 1 ? "usina" : "usinas"}
+                        </span>
                       </div>
                       <span
                         className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
@@ -1398,19 +1425,29 @@ export function MonitoramentoModule() {
                     {acc.last_error && (
                       <p className="text-xs text-rose-300">{acc.last_error}</p>
                     )}
-                    <div className="flex gap-2 pt-1">
-                      <button
-                        onClick={() => handleTestConnection(acc.id)}
-                        className="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 transition"
-                      >
-                        Testar conexão
-                      </button>
-                      <button
-                        onClick={() => handleSyncPlants(acc.id)}
-                        className="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-medium transition"
-                      >
-                        Importar usinas
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleTestConnection(acc.id)}
+                          className="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 transition"
+                        >
+                          Testar conexão
+                        </button>
+                        <button
+                          onClick={() => handleSyncPlants(acc.id)}
+                          className="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-medium transition"
+                        >
+                          Importar usinas
+                        </button>
+                      </div>
+                      {(acc.plant_count ?? 0) === 0 && (
+                        <button
+                          onClick={() => handleDeleteAccount(acc)}
+                          className="px-3 py-1.5 text-xs rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 font-medium transition"
+                        >
+                          Remover
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
