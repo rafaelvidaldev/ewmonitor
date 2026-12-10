@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "./lib/api";
+import { apiFetch, UnauthorizedError } from "./lib/api";
 
 /**
  * Metadata for registering this module in ApexSol's Module Gate (off by default).
@@ -228,6 +228,11 @@ export function MonitoramentoModule() {
         .then((r) => setHealth(r))
         .catch(() => setHealth(null));
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        setToken(null);
+        setAuthError(err.message);
+        return;
+      }
       setStatusMessage(
         err instanceof Error ? err.message : "Erro ao carregar dados"
       );
@@ -271,6 +276,7 @@ export function MonitoramentoModule() {
   }
 
   function handleLogout() {
+    void apiFetch("/auth/sign-out", { method: "POST" }).catch(() => undefined);
     localStorage.removeItem("ew_token");
     setToken(null);
   }

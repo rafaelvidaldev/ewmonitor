@@ -18,6 +18,10 @@ import {
 
 function setCorsHeaders(res: http.ServerResponse, origin?: string): void {
   res.setHeader("access-control-allow-origin", origin ?? "*");
+  if (origin) {
+    res.setHeader("access-control-allow-credentials", "true");
+    res.setHeader("vary", "Origin");
+  }
   res.setHeader(
     "access-control-allow-methods",
     "GET, POST, PUT, PATCH, DELETE, OPTIONS"
@@ -183,9 +187,53 @@ export function createServer(): http.Server {
             const tokJson = (await tokRes.json()) as { token?: string };
             token = tokJson.token ?? null;
           }
+          // Store Neon Auth session cookies in an HttpOnly cookie so /auth/refresh
+          // can silently mint fresh 15-min JWTs without forcing re-login.
+          const encoded = Buffer.from(cookies, "utf8").toString("base64url");
+          res.setHeader(
+            "set-cookie",
+            `ew_neon_session=${encoded}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`
+          );
         }
 
         sendJson(res, 200, { data: signInJson, token }, origin);
+        return;
+      }
+
+      if (method === "POST" && url.pathname === "/auth/refresh") {
+        const rawCookie = req.headers.cookie ?? "";
+        const match = /(?:^|;\s*)ew_neon_session=([^;]+)/.exec(rawCookie);
+        if (!match) {
+          sendJson(res, 401, { error: "Session expired" }, origin);
+          return;
+        }
+        const neonCookies = Buffer.from(match[1], "base64url").toString("utf8");
+        const tokRes = await fetch(`${authBaseUrl}/token`, {
+          method: "GET",
+          headers: {
+            cookie: neonCookies,
+            origin: origin ?? `http://127.0.0.1:${PORT}`,
+          },
+        });
+        if (!tokRes.ok) {
+          sendJson(res, 401, { error: "Session expired" }, origin);
+          return;
+        }
+        const tokJson = (await tokRes.json()) as { token?: string };
+        if (!tokJson.token) {
+          sendJson(res, 401, { error: "Session expired" }, origin);
+          return;
+        }
+        sendJson(res, 200, { token: tokJson.token }, origin);
+        return;
+      }
+
+      if (method === "POST" && url.pathname === "/auth/sign-out") {
+        res.setHeader(
+          "set-cookie",
+          "ew_neon_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+        );
+        sendJson(res, 200, { ok: true }, origin);
         return;
       }
 
