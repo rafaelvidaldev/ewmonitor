@@ -70,7 +70,7 @@ function getTvStatus(p: TvPlantRow) {
       key: "normal",
       label: "ONLINE",
       sub: "Operação normal",
-      cardBorder: "border-white/[0.08] bg-[#0F172A]",
+      cardBorder: "border-white/[0.1] bg-[#0F172A]/80 backdrop-blur-md",
       dot: "bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.7)]",
       badge: "bg-emerald-500/15 text-emerald-300",
       priority: 2,
@@ -80,7 +80,7 @@ function getTvStatus(p: TvPlantRow) {
     key: "offline",
     label: "SEM SINAL",
     sub: "Sem comunicação",
-    cardBorder: "border-white/[0.05] bg-[#0B1120] opacity-75",
+    cardBorder: "border-white/[0.06] bg-[#0B1120]/75 backdrop-blur-md opacity-80",
     dot: "bg-slate-500",
     badge: "bg-slate-800 text-slate-400",
     priority: 3,
@@ -229,7 +229,7 @@ export function TvDashboard({
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#050912] text-slate-100 flex flex-col justify-between p-6 lg:p-8 select-none">
+    <div className="min-h-screen w-full ew-bg-solar-tv text-slate-100 flex flex-col justify-between p-6 lg:p-8 select-none">
       {/* Top TV Header */}
       <header className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-white/[0.08]">
         <div className="flex items-center gap-6">
@@ -306,7 +306,7 @@ export function TvDashboard({
 
       {/* 4 Giant TV Macro-KPIs */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-5 my-6 tabular-nums">
-        <div className="rounded-3xl bg-[#0F172A] border border-white/[0.08] p-6">
+        <div className="rounded-3xl bg-[#0F172A]/80 backdrop-blur-md border border-white/[0.1] p-6">
           <p className="text-sm font-semibold uppercase tracking-wider text-slate-400">
             Potência Solar Agora
           </p>
@@ -321,7 +321,7 @@ export function TvDashboard({
           </p>
         </div>
 
-        <div className="rounded-3xl bg-[#0F172A] border border-white/[0.08] p-6">
+        <div className="rounded-3xl bg-[#0F172A]/80 backdrop-blur-md border border-white/[0.1] p-6">
           <p className="text-sm font-semibold uppercase tracking-wider text-slate-400">
             Geração Hoje
           </p>
@@ -336,7 +336,7 @@ export function TvDashboard({
           </p>
         </div>
 
-        <div className="rounded-3xl bg-[#0F172A] border border-white/[0.08] p-6">
+        <div className="rounded-3xl bg-[#0F172A]/80 backdrop-blur-md border border-white/[0.1] p-6">
           <p className="text-sm font-semibold uppercase tracking-wider text-slate-400">
             Geração no Mês
           </p>
@@ -351,7 +351,7 @@ export function TvDashboard({
           </p>
         </div>
 
-        <div className="rounded-3xl bg-[#0F172A] border border-white/[0.08] p-6 flex flex-col justify-between">
+        <div className="rounded-3xl bg-[#0F172A]/80 backdrop-blur-md border border-white/[0.1] p-6 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <p className="text-sm font-semibold uppercase tracking-wider text-slate-400">
               Status das Usinas

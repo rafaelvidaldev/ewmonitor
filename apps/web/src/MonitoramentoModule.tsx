@@ -743,10 +743,10 @@ export function MonitoramentoModule() {
 
   if (!token) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-[#070B14]">
+      <div className="min-h-screen flex items-center justify-center p-6 ew-bg-solar">
         <form
           onSubmit={handleLogin}
-          className="w-full max-w-md bg-[#0F172A] border border-white/[0.08] rounded-2xl p-8 space-y-6 shadow-2xl"
+          className="w-full max-w-md bg-[#0F172A]/85 backdrop-blur-xl border border-white/[0.1] rounded-2xl p-8 space-y-6 shadow-2xl"
         >
           <div className="space-y-3">
             <img
@@ -845,9 +845,9 @@ export function MonitoramentoModule() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#070B14] text-slate-100">
+    <div className="min-h-screen flex flex-col ew-bg-solar text-slate-100">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#070B14]/85 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#070B14]/75 backdrop-blur-xl">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <img
