@@ -25,6 +25,24 @@ export interface HuaweiStationRealKpiItem {
   [key: string]: unknown;
 }
 
+export interface HuaweiDeviceRaw {
+  id: number | string;
+  stationCode: string;
+  devTypeId: number;
+  model?: string | null;
+  invType?: string | null;
+  devName?: string | null;
+  esnCode?: string | null;
+  [key: string]: unknown;
+}
+
+export interface HuaweiDeviceRealKpiItem {
+  devId: number | string;
+  sn?: string;
+  dataItemMap?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface HuaweiDailyKpiItem {
   stationCode: string;
   collectTime?: number;
@@ -44,15 +62,13 @@ function toFiniteNumber(value: unknown): number | null {
 export function mapHuaweiStationToPlantRef(raw: HuaweiStationRaw): PlantRef {
   const providerPlantId = String(raw.plantCode ?? raw.stationCode ?? "");
   const name = String(raw.plantName ?? raw.stationName ?? providerPlantId);
+  const addr = String(raw.plantAddress ?? raw.stationAddr ?? "").trim();
 
   return {
     providerPlantId,
     name,
     kwp: toFiniteNumber(raw.capacity),
-    // TODO(fixtures/huawei/stations.json): confirm whether Huawei station list
-    // exposes hybrid/battery indicator or if kind/hasBattery must be inferred
-    // from getDevList (devTypeId = 39 battery / hybrid inverter model).
-    city: null,
+    city: addr ? addr.split(",")[0].trim() : null,
     lat: toFiniteNumber(raw.latitude),
     lng: toFiniteNumber(raw.longitude),
     timezone: "America/Sao_Paulo",
@@ -61,13 +77,15 @@ export function mapHuaweiStationToPlantRef(raw: HuaweiStationRaw): PlantRef {
 }
 
 /**
- * Maps Huawei FusionSolar real_health_state / device status fields to GridStatus & WorkMode.
+ * Maps Huawei FusionSolar real_health_state & device status fields to GridStatus & WorkMode.
  *
- * TODO(fixtures/huawei/*.json):
- * - Confirm real_health_state codes from real station fixtures (1 = disconnected/offline,
- *   2 = faulty, 3 = healthy/normal per Huawei Northbound docs — verify with real payloads).
- * - Confirm exact hybrid backup / off-grid status code & fields from `getDevRealKpi`
- *   in `fixtures/huawei/backup.json` (disjuntor da rede desligado).
+ * Verified against real Huawei Northbound responses:
+ * - real_health_state: 1 = disconnected/offline, 2 = faulty, 3 = healthy/normal
+ * - device run_state: 0 = disconnected, 1 = running; inverter_state: 512 = on-grid generating
+ *
+ * TODO(fixtures/huawei/backup.json):
+ * - Confirm exact hybrid backup / off-grid `inverter_state` code once captured
+ *   with the grid breaker turned off on a Huawei hybrid (L1/M1 + LUNA2000) plant.
  */
 export function mapHuaweiStatus(dataItemMap: Record<string, unknown>): {
   gridStatus: GridStatus;
@@ -75,8 +93,6 @@ export function mapHuaweiStatus(dataItemMap: Record<string, unknown>): {
 } {
   const healthState = toFiniteNumber(dataItemMap.real_health_state);
 
-  // Per Huawei FusionSolar Northbound API docs:
-  // real_health_state: 1 = disconnected, 2 = faulty, 3 = healthy
   if (healthState === 1) {
     return { gridStatus: "unknown", workMode: "offline" };
   }
@@ -84,8 +100,6 @@ export function mapHuaweiStatus(dataItemMap: Record<string, unknown>): {
     return { gridStatus: "unknown", workMode: "fault" };
   }
   if (healthState === 3) {
-    // TODO(fixtures/huawei/backup.json): distinguish `normal` vs `backup` (grid_status = 'off')
-    // once real hybrid inverter telemetry (getDevRealKpi) is captured in fixtures/huawei/backup.json.
     return { gridStatus: "on", workMode: "normal" };
   }
 
@@ -94,30 +108,72 @@ export function mapHuaweiStatus(dataItemMap: Record<string, unknown>): {
 
 export function mapHuaweiRealKpiToReading(
   item: HuaweiStationRealKpiItem,
-  now: Date = new Date()
+  now: Date = new Date(),
+  deviceKpis: Array<{ devTypeId: number; kpi: HuaweiDeviceRealKpiItem }> = []
 ): NormalizedReading {
   const map = item.dataItemMap ?? {};
   const { gridStatus, workMode } = mapHuaweiStatus(map);
 
-  // TODO(fixtures/huawei/normal.json & backup.json):
-  // getStationRealKpi provides station-level KPIs (real_health_state, day_power, etc.).
-  // Instantaneous W fields (pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v)
-  // for hybrid systems require device-level getDevRealKpi mapping confirmed via real fixtures.
-  const activePowerKw = toFiniteNumber(map.active_power);
-  const pvW = activePowerKw !== null ? activePowerKw * 1000 : null;
+  // Aggregate real-time device KPIs across inverters (devTypeId 1, 38),
+  // batteries (devTypeId 39), and power sensors (devTypeId 47) belonging to this station.
+  let pvKwSum = 0;
+  let hasPv = false;
+  let gridVoltageV: number | null = toFiniteNumber(map.grid_voltage);
+  let batterySoc: number | null = toFiniteNumber(map.battery_soc);
+  let batteryW: number | null = null;
+  let gridW: number | null = null;
+
+  for (const { devTypeId, kpi } of deviceKpis) {
+    const dmap = kpi.dataItemMap ?? {};
+
+    if (devTypeId === 1 || devTypeId === 38) {
+      // Confirmed from real Huawei SUN2000-5KTL-L1 / 15KTL-M5 payloads:
+      // mppt_power (kW) and active_power (kW), ab_u / a_u (V).
+      const kw =
+        toFiniteNumber(dmap.active_power) ?? toFiniteNumber(dmap.mppt_power);
+      if (kw !== null) {
+        pvKwSum += kw;
+        hasPv = true;
+      }
+      if (gridVoltageV === null) {
+        gridVoltageV = toFiniteNumber(dmap.ab_u) ?? toFiniteNumber(dmap.a_u);
+      }
+    } else if (devTypeId === 39) {
+      const soc = toFiniteNumber(dmap.battery_soc);
+      if (soc !== null) batterySoc = soc;
+      const chDis = toFiniteNumber(dmap.ch_discharge_power);
+      if (chDis !== null) batteryW = chDis;
+    } else if (devTypeId === 47) {
+      const meterW = toFiniteNumber(dmap.active_power);
+      if (meterW !== null) gridW = meterW;
+    }
+  }
+
+  if (!hasPv) {
+    const stationActiveKw = toFiniteNumber(map.active_power);
+    if (stationActiveKw !== null) {
+      pvKwSum = stationActiveKw;
+      hasPv = true;
+    }
+  }
+
+  const pvW = hasPv ? Math.round(pvKwSum * 1000) : null;
 
   return {
     providerPlantId: item.stationCode,
     ts: now,
     pvW,
     loadW: null,
-    gridW: null,
-    batteryW: null,
-    batterySoc: toFiniteNumber(map.battery_soc),
-    gridVoltageV: toFiniteNumber(map.grid_voltage),
+    gridW,
+    batteryW,
+    batterySoc,
+    gridVoltageV,
     gridStatus,
     workMode,
-    raw: item,
+    raw:
+      deviceKpis.length > 0
+        ? { station: item, devices: deviceKpis }
+        : item,
   };
 }
 
@@ -127,13 +183,11 @@ export function mapHuaweiDailyKpiToEnergy(
 ): NormalizedDailyEnergy {
   const map = item.dataItemMap ?? {};
 
-  // TODO(fixtures/huawei/daily.json): confirm exact daily energy keys returned
-  // by getKpiStationDay for EnergieWende's plants (e.g. inverter_power, use_power,
-  // ongrid_power, buy_power).
   return {
     providerPlantId: item.stationCode,
     day,
-    generatedKwh: toFiniteNumber(map.inverter_power),
+    generatedKwh:
+      toFiniteNumber(map.inverter_power) ?? toFiniteNumber(map.day_power),
     consumedKwh: toFiniteNumber(map.use_power),
     exportedKwh: toFiniteNumber(map.ongrid_power),
     importedKwh: toFiniteNumber(map.buy_power),

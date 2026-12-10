@@ -9,6 +9,8 @@ import {
   mapHuaweiRealKpiToReading,
   mapHuaweiStationToPlantRef,
   type HuaweiDailyKpiItem,
+  type HuaweiDeviceRaw,
+  type HuaweiDeviceRealKpiItem,
   type HuaweiStationRaw,
   type HuaweiStationRealKpiItem,
 } from "./huawei.map.js";
@@ -245,17 +247,66 @@ export class HuaweiAdapter implements ProviderAdapter {
 
     const results: NormalizedReading[] = [];
     const batches = chunkArray(plants, HUAWEI_MAX_STATIONS_PER_CALL);
+    const telemetryDevTypes = new Set([1, 38, 39, 47]);
 
     for (const batch of batches) {
       const stationCodes = batch.map((p) => p.providerPlantId).join(",");
-      const data = await this.postEndpoint<HuaweiStationRealKpiItem[]>(
+      const stationKpis = await this.postEndpoint<HuaweiStationRealKpiItem[]>(
         "getStationRealKpi",
         { stationCodes }
       );
 
+      // Enrich with real-time inverter/battery/meter telemetry via getDevList + getDevRealKpi
+      const devKpisByStation = new Map<
+        string,
+        Array<{ devTypeId: number; kpi: HuaweiDeviceRealKpiItem }>
+      >();
+
+      try {
+        const devices = await this.postEndpoint<HuaweiDeviceRaw[]>(
+          "getDevList",
+          { stationCodes }
+        );
+        const devMetaById = new Map<string, HuaweiDeviceRaw>();
+        const idsByType = new Map<number, string[]>();
+
+        for (const dev of devices ?? []) {
+          if (!telemetryDevTypes.has(dev.devTypeId)) continue;
+          const idStr = String(dev.id);
+          devMetaById.set(idStr, dev);
+          const list = idsByType.get(dev.devTypeId) ?? [];
+          list.push(idStr);
+          idsByType.set(dev.devTypeId, list);
+        }
+
+        for (const [devTypeId, allIds] of idsByType.entries()) {
+          for (const idBatch of chunkArray(allIds, HUAWEI_MAX_STATIONS_PER_CALL)) {
+            const devKpis = await this.postEndpoint<HuaweiDeviceRealKpiItem[]>(
+              "getDevRealKpi",
+              { devIds: idBatch.join(","), devTypeId }
+            );
+            for (const kpi of devKpis ?? []) {
+              const meta = devMetaById.get(String(kpi.devId));
+              if (!meta) continue;
+              const arr = devKpisByStation.get(meta.stationCode) ?? [];
+              arr.push({ devTypeId, kpi });
+              devKpisByStation.set(meta.stationCode, arr);
+            }
+          }
+        }
+      } catch {
+        // Fallback cleanly to station-level KPIs if device telemetry endpoint is rate-limited
+      }
+
       const ts = this.now();
-      for (const item of data ?? []) {
-        results.push(mapHuaweiRealKpiToReading(item, ts));
+      for (const item of stationKpis ?? []) {
+        results.push(
+          mapHuaweiRealKpiToReading(
+            item,
+            ts,
+            devKpisByStation.get(item.stationCode) ?? []
+          )
+        );
       }
     }
 

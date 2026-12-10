@@ -717,6 +717,119 @@ export function createServer(): http.Server {
         return;
       }
 
+      // GET /api/integrations/logs (admin only via RLS)
+      if (method === "GET" && url.pathname === "/api/integrations/logs") {
+        const logs = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query(
+            `SELECT l.id, l.ts, l.endpoint, l.ok, l.http_status, l.message,
+                    pa.label AS account_label, pa.provider
+             FROM monitor.integration_logs l
+             JOIN monitor.provider_accounts pa ON pa.id = l.provider_account_id
+             ORDER BY l.ts DESC
+             LIMIT 40`
+          );
+          return r.rows;
+        });
+        sendJson(res, 200, { logs }, origin);
+        return;
+      }
+
+      // POST /api/collect-now (staff only)
+      if (method === "POST" && url.pathname === "/api/collect-now") {
+        const staffCheck = await pool.query<{ ok: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM monitor.members
+             WHERE user_id = $1 AND role IN ('admin', 'tecnico')
+           ) AS ok`,
+          [auth.userId]
+        );
+        if (!staffCheck.rows[0]?.ok) {
+          sendJson(res, 403, { error: "Staff role required" }, origin);
+          return;
+        }
+        const summary = await runCollector({ db: pool });
+        sendJson(res, 200, summary, origin);
+        return;
+      }
+
+      // POST /api/customers — create customer access + optionally link plants (admin only)
+      if (method === "POST" && url.pathname === "/api/customers") {
+        const body = await readJsonBody(req);
+        const tenantId = String(body.tenantId ?? "");
+        const name = String(body.name ?? "").trim();
+        const custEmail = String(body.email ?? "").trim().toLowerCase();
+        const custPassword = String(body.password ?? "");
+        const plantIds = Array.isArray(body.plantIds)
+          ? body.plantIds.map(String).filter(Boolean)
+          : [];
+
+        if (!tenantId || !name || !custEmail || custPassword.length < 8) {
+          sendJson(
+            res,
+            400,
+            { error: "tenantId, name, email e senha (mínimo 8 caracteres) são obrigatórios." },
+            origin
+          );
+          return;
+        }
+
+        if (!(await requireTenantAdmin(auth.userId, tenantId))) {
+          sendJson(res, 403, { error: "Admin role required" }, origin);
+          return;
+        }
+
+        const signUpRes = await fetch(`${authBaseUrl}/sign-up/email`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: origin ?? `http://127.0.0.1:${PORT}`,
+          },
+          body: JSON.stringify({
+            email: custEmail,
+            password: custPassword,
+            name,
+          }),
+        });
+        const signUpJson = (await signUpRes.json().catch(() => ({}))) as {
+          user?: { id: string; email: string };
+          message?: string;
+        };
+
+        if (!signUpRes.ok || !signUpJson.user?.id) {
+          sendJson(
+            res,
+            400,
+            { error: signUpJson.message ?? "Não foi possível criar o cliente no Neon Auth." },
+            origin
+          );
+          return;
+        }
+
+        const newUserId = signUpJson.user.id;
+        await pool.query(
+          `INSERT INTO monitor.members (tenant_id, user_id, role)
+           VALUES ($1, $2, 'cliente')
+           ON CONFLICT (tenant_id, user_id) DO NOTHING`,
+          [tenantId, newUserId]
+        );
+
+        for (const pid of plantIds) {
+          await pool.query(
+            `INSERT INTO monitor.plant_customers (plant_id, user_id)
+             VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+            [pid, newUserId]
+          );
+        }
+
+        sendJson(
+          res,
+          201,
+          { customer: { userId: newUserId, email: custEmail, name } },
+          origin
+        );
+        return;
+      }
+
       // GET /api/customers & POST /api/customers/link (admin)
       if (method === "GET" && url.pathname === "/api/customers") {
         const rows = await withUserRls(auth.userId, async (client) => {
