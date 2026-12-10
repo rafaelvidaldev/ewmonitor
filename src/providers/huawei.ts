@@ -6,11 +6,13 @@ import type {
 } from "../domain/types.js";
 import {
   mapHuaweiDailyKpiToEnergy,
+  mapHuaweiDevice,
   mapHuaweiRealKpiToReading,
   mapHuaweiStationToPlantRef,
   type HuaweiDailyKpiItem,
   type HuaweiDeviceRaw,
   type HuaweiDeviceRealKpiItem,
+  type HuaweiMappedDevice,
   type HuaweiStationRaw,
   type HuaweiStationRealKpiItem,
 } from "./huawei.map.js";
@@ -240,6 +242,24 @@ export class HuaweiAdapter implements ProviderAdapter {
     }
 
     return all;
+  }
+
+  async listDevices(plants: PlantRef[]): Promise<HuaweiMappedDevice[]> {
+    if (plants.length === 0) return [];
+    const out: HuaweiMappedDevice[] = [];
+    const batches = chunkArray(plants, HUAWEI_MAX_STATIONS_PER_CALL);
+
+    for (const batch of batches) {
+      const stationCodes = batch.map((p) => p.providerPlantId).join(",");
+      const devices = await this.postEndpoint<HuaweiDeviceRaw[]>(
+        "getDevList",
+        { stationCodes }
+      );
+      for (const dev of devices ?? []) {
+        out.push(mapHuaweiDevice(dev));
+      }
+    }
+    return out;
   }
 
   async fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]> {

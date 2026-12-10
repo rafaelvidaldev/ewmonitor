@@ -120,6 +120,60 @@ export async function runCollector(options: {
         plantsRes.rows.map((p) => [p.provider_plant_id, p])
       );
 
+      // 0. Sync devices (inverters, batteries, meters, dongles) if adapter supports listDevices
+      if (
+        "listDevices" in adapter &&
+        typeof (adapter as { listDevices?: unknown }).listDevices === "function"
+      ) {
+        try {
+          const devices = await (
+            adapter as {
+              listDevices: (
+                p: PlantRef[]
+              ) => Promise<
+                Array<{
+                  providerPlantId: string;
+                  providerDeviceId: string;
+                  kind: "inverter" | "battery" | "meter" | "other";
+                  model: string | null;
+                  serial: string | null;
+                }>
+              >;
+            }
+          ).listDevices(plantRefs);
+
+          const hybridPlantIds = new Set<string>();
+          for (const d of devices) {
+            const plantRow = plantByProviderId.get(d.providerPlantId);
+            if (!plantRow) continue;
+
+            await db.query(
+              `INSERT INTO monitor.devices (plant_id, provider_device_id, kind, model, serial)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (plant_id, provider_device_id) DO UPDATE SET
+                 kind = EXCLUDED.kind,
+                 model = COALESCE(EXCLUDED.model, monitor.devices.model),
+                 serial = COALESCE(EXCLUDED.serial, monitor.devices.serial)`,
+              [plantRow.id, d.providerDeviceId, d.kind, d.model, d.serial]
+            );
+
+            if (d.kind === "battery") {
+              hybridPlantIds.add(plantRow.id);
+            }
+          }
+
+          // Automatically mark plants that have a battery device (e.g. LUNA2000) as hybrid
+          for (const pid of hybridPlantIds) {
+            await db.query(
+              `UPDATE monitor.plants SET kind = 'hybrid', has_battery = true WHERE id = $1`,
+              [pid]
+            );
+          }
+        } catch {
+          // Non-fatal: continue collecting readings
+        }
+      }
+
       // 1. Fetch and upsert real-time readings
       const readings = await adapter.fetchReadings(plantRefs);
       for (const r of readings) {

@@ -319,11 +319,24 @@ export function createServer(): http.Server {
                     pa.provider,
                     lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
                     lr.battery_soc, lr.grid_voltage_v, lr.grid_status, lr.work_mode,
-                    ed.generated_kwh AS today_kwh
+                    COALESCE(
+                      NULLIF(lr.raw->'station'->'dataItemMap'->>'day_power', '')::numeric,
+                      NULLIF(lr.raw->'dataItemMap'->>'day_power', '')::numeric,
+                      ed.generated_kwh
+                    ) AS today_kwh,
+                    COALESCE(
+                      NULLIF(lr.raw->'station'->'dataItemMap'->>'month_power', '')::numeric,
+                      NULLIF(lr.raw->'dataItemMap'->>'month_power', '')::numeric
+                    ) AS month_kwh,
+                    COALESCE(
+                      NULLIF(lr.raw->'station'->'dataItemMap'->>'total_power', '')::numeric,
+                      NULLIF(lr.raw->'dataItemMap'->>'total_power', '')::numeric
+                    ) AS total_kwh,
+                    (SELECT count(*)::int FROM monitor.devices d WHERE d.plant_id = p.id) AS device_count
              FROM monitor.plants p
              LEFT JOIN monitor.provider_accounts pa ON pa.id = p.provider_account_id
              LEFT JOIN LATERAL (
-               SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
+               SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode, raw
                FROM monitor.readings
                WHERE plant_id = p.id
                ORDER BY ts DESC
@@ -339,7 +352,7 @@ export function createServer(): http.Server {
         return;
       }
 
-      // GET /api/plants/:id — plant detail + today's readings + 30d daily energy + alerts
+      // GET /api/plants/:id — plant detail + devices + readings (with latest raw) + 30d daily energy + alerts
       const plantDetailMatch = /^\/api\/plants\/([0-9a-f-]{36})$/i.exec(
         url.pathname
       );
@@ -353,34 +366,51 @@ export function createServer(): http.Server {
           );
           if (plantRes.rows.length === 0) return null;
 
-          const [readingsRes, dailyRes, alertsRes] = await Promise.all([
-            client.query(
-              `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
-               FROM monitor.readings
-               WHERE plant_id = $1 AND ts >= now() - interval '24 hours'
-               ORDER BY ts ASC`,
-              [plantId]
-            ),
-            client.query(
-              `SELECT day, generated_kwh, consumed_kwh, exported_kwh, imported_kwh
-               FROM monitor.energy_daily
-               WHERE plant_id = $1 AND day >= CURRENT_DATE - interval '30 days'
-               ORDER BY day ASC`,
-              [plantId]
-            ),
-            client.query(
-              `SELECT id, type, severity, status, opened_at, resolved_at, data
-               FROM monitor.alerts
-               WHERE plant_id = $1
-               ORDER BY opened_at DESC
-               LIMIT 30`,
-              [plantId]
-            ),
-          ]);
+          const [devicesRes, readingsRes, latestRawRes, dailyRes, alertsRes] =
+            await Promise.all([
+              client.query(
+                `SELECT id, provider_device_id, kind, model, serial
+                 FROM monitor.devices
+                 WHERE plant_id = $1
+                 ORDER BY kind ASC, model ASC`,
+                [plantId]
+              ),
+              client.query(
+                `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
+                 FROM monitor.readings
+                 WHERE plant_id = $1 AND ts >= now() - interval '24 hours'
+                 ORDER BY ts ASC`,
+                [plantId]
+              ),
+              client.query(
+                `SELECT raw FROM monitor.readings
+                 WHERE plant_id = $1
+                 ORDER BY ts DESC
+                 LIMIT 1`,
+                [plantId]
+              ),
+              client.query(
+                `SELECT day, generated_kwh, consumed_kwh, exported_kwh, imported_kwh
+                 FROM monitor.energy_daily
+                 WHERE plant_id = $1 AND day >= CURRENT_DATE - interval '30 days'
+                 ORDER BY day ASC`,
+                [plantId]
+              ),
+              client.query(
+                `SELECT id, type, severity, status, opened_at, resolved_at, data
+                 FROM monitor.alerts
+                 WHERE plant_id = $1
+                 ORDER BY opened_at DESC
+                 LIMIT 30`,
+                [plantId]
+              ),
+            ]);
 
           return {
             plant: plantRes.rows[0],
+            devices: devicesRes.rows,
             readings: readingsRes.rows,
+            latestRaw: latestRawRes.rows[0]?.raw ?? null,
             dailyEnergy: dailyRes.rows,
             alerts: alertsRes.rows,
           };

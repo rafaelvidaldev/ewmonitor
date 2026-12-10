@@ -1,10 +1,40 @@
 import type {
+  DeviceKind,
   GridStatus,
   NormalizedDailyEnergy,
   NormalizedReading,
   PlantRef,
   WorkMode,
 } from "../domain/types.js";
+
+export interface HuaweiMappedDevice {
+  providerPlantId: string;
+  providerDeviceId: string;
+  kind: DeviceKind;
+  model: string | null;
+  serial: string | null;
+  devTypeId: number;
+  devName: string | null;
+}
+
+export function mapHuaweiDevTypeToKind(devTypeId: number): DeviceKind {
+  if (devTypeId === 1 || devTypeId === 38) return "inverter";
+  if (devTypeId === 39) return "battery";
+  if (devTypeId === 47) return "meter";
+  return "other";
+}
+
+export function mapHuaweiDevice(raw: HuaweiDeviceRaw): HuaweiMappedDevice {
+  return {
+    providerPlantId: raw.stationCode,
+    providerDeviceId: String(raw.id),
+    kind: mapHuaweiDevTypeToKind(raw.devTypeId),
+    model: (raw.model ?? raw.invType ?? null) ? String(raw.model ?? raw.invType) : null,
+    serial: raw.esnCode ? String(raw.esnCode) : null,
+    devTypeId: raw.devTypeId,
+    devName: raw.devName ? String(raw.devName) : null,
+  };
+}
 
 export interface HuaweiStationRaw {
   plantCode?: string;
