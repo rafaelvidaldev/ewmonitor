@@ -44,7 +44,14 @@ export async function apiFetch<T>(
       },
     });
 
-  let res = await doRequest(token);
+  let res: Response;
+  try {
+    res = await doRequest(token);
+  } catch {
+    throw new Error(
+      "Não foi possível conectar ao servidor da API. Verifique se o backend está online."
+    );
+  }
 
   // Neon Auth JWTs expire every 15 minutes -> silently refresh using the HttpOnly session cookie
   if (res.status === 401 && token && !path.startsWith("/auth/")) {
@@ -56,6 +63,7 @@ export async function apiFetch<T>(
 
   const data = (await res.json().catch(() => ({}))) as T & {
     error?: unknown;
+    detail?: string;
   };
 
   if (res.status === 401 && !path.startsWith("/auth/")) {
@@ -64,10 +72,21 @@ export async function apiFetch<T>(
   }
 
   if (!res.ok) {
+    if (res.status === 401 && path === "/auth/sign-in") {
+      throw new Error("E-mail ou senha incorretos. Confira seus dados e tente novamente.");
+    }
+    if (res.status === 403) {
+      throw new Error("Você não tem permissão de administrador para executar esta ação.");
+    }
+    if (res.status === 404) {
+      throw new Error("Recurso não encontrado no servidor.");
+    }
     const msg =
       typeof data.error === "string"
         ? data.error
-        : JSON.stringify(data.error ?? `HTTP ${res.status}`);
+        : data.detail
+          ? data.detail
+          : `Erro inesperado no servidor (HTTP ${res.status}).`;
     throw new Error(msg);
   }
   return data;

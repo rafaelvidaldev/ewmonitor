@@ -4,6 +4,7 @@ import type {
   NormalizedReading,
   PlantRef,
 } from "../domain/types.js";
+import { explainHuaweiError } from "./errors.js";
 import {
   mapHuaweiDailyKpiToEnergy,
   mapHuaweiDevice,
@@ -136,7 +137,12 @@ export class HuaweiAdapter implements ProviderAdapter {
 
         if (!res.ok || body.success === false || !token) {
           throw new HuaweiApiError(
-            `Huawei login failed (http=${res.status}, failCode=${body.failCode ?? "none"})`,
+            explainHuaweiError({
+              endpoint: "login",
+              httpStatus: res.status,
+              failCode: body.failCode,
+              rawMessage: body.message,
+            }),
             body.failCode,
             res.status
           );
@@ -191,7 +197,12 @@ export class HuaweiAdapter implements ProviderAdapter {
 
         if (res.status === 429 || body.failCode === HUAWEI_FAIL_RATE_LIMIT) {
           throw new HuaweiApiError(
-            `Huawei rate limit on ${endpoint} (http=${res.status}, failCode=${body.failCode ?? "none"})`,
+            explainHuaweiError({
+              endpoint,
+              httpStatus: res.status,
+              failCode: body.failCode ?? HUAWEI_FAIL_RATE_LIMIT,
+              rawMessage: body.message,
+            }),
             body.failCode ?? HUAWEI_FAIL_RATE_LIMIT,
             res.status
           );
@@ -199,7 +210,12 @@ export class HuaweiAdapter implements ProviderAdapter {
 
         if (!res.ok || body.success === false) {
           throw new HuaweiApiError(
-            `Huawei ${endpoint} error (http=${res.status}, failCode=${body.failCode ?? "none"}): ${body.message ?? "unknown"}`,
+            explainHuaweiError({
+              endpoint,
+              httpStatus: res.status,
+              failCode: body.failCode,
+              rawMessage: body.message,
+            }),
             body.failCode,
             res.status
           );

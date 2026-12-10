@@ -5,6 +5,7 @@ import type {
   NormalizedReading,
   PlantRef,
 } from "../domain/types.js";
+import { explainFoxEssError } from "./errors.js";
 import {
   mapFoxEssDeviceToPlantRef,
   mapFoxEssRealQueryToReading,
@@ -105,17 +106,15 @@ export class FoxEssAdapter implements ProviderAdapter {
       () =>
         this.queue.schedule(apiPath, async () => {
           const timestamp = String(this.now().getTime());
-          const signature = buildFoxEssSignature(
-            apiPath,
-            this.credentials.apiKey,
-            timestamp
-          );
+          const apiKey = this.credentials.apiKey.trim();
+          const signature = buildFoxEssSignature(apiPath, apiKey, timestamp);
 
           const res = await this.fetchImpl(`${this.baseUrl}${apiPath}`, {
             method: "POST",
             headers: {
               "content-type": "application/json",
-              token: this.credentials.apiKey,
+              "user-agent": "EnergieWendeMonitor/1.0",
+              token: this.credentials.apiKey.trim(),
               timestamp,
               signature,
               lang: "en",
@@ -123,11 +122,24 @@ export class FoxEssAdapter implements ProviderAdapter {
             body: JSON.stringify(payload),
           });
 
-          const body = (await res.json().catch(() => ({}))) as FoxEssEnvelope<T>;
+          const rawText = await res.text().catch(() => "");
+          let body: FoxEssEnvelope<T> = {};
+          if (rawText) {
+            try {
+              body = JSON.parse(rawText) as FoxEssEnvelope<T>;
+            } catch {
+              body = { msg: rawText.slice(0, 200) };
+            }
+          }
 
           if (res.status === 429 || body.errno === FOXESS_ERRNO_RATE_LIMIT) {
             throw new FoxEssApiError(
-              `FoxESS rate limit on ${apiPath} (http=${res.status}, errno=${body.errno ?? "none"})`,
+              explainFoxEssError({
+                endpoint: apiPath,
+                httpStatus: res.status,
+                errno: body.errno ?? FOXESS_ERRNO_RATE_LIMIT,
+                rawMessage: body.msg,
+              }),
               body.errno ?? FOXESS_ERRNO_RATE_LIMIT,
               res.status
             );
@@ -135,7 +147,12 @@ export class FoxEssAdapter implements ProviderAdapter {
 
           if (!res.ok || (body.errno !== undefined && body.errno !== FOXESS_ERRNO_OK)) {
             throw new FoxEssApiError(
-              `FoxESS ${apiPath} error (http=${res.status}, errno=${body.errno ?? "none"}): ${body.msg ?? "unknown"}`,
+              explainFoxEssError({
+                endpoint: apiPath,
+                httpStatus: res.status,
+                errno: body.errno,
+                rawMessage: body.msg,
+              }),
               body.errno,
               res.status
             );
