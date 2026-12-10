@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch, UnauthorizedError } from "./lib/api";
+import { TvDashboard } from "./TvDashboard";
 
 /**
  * Metadata for registering this module in ApexSol's Module Gate (off by default).
@@ -345,6 +346,10 @@ export function MonitoramentoModule() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [collecting, setCollecting] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [tvMode, setTvMode] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("tv") === "1";
+  });
 
   // Selected plant detail drawer
   const [selectedPlantId, setSelectedPlantId] = useState<string | null>(null);
@@ -817,6 +822,25 @@ export function MonitoramentoModule() {
   const faultPct =
     kpis.total > 0 ? Math.round((kpis.fault / kpis.total) * 100) : 0;
 
+  if (tvMode) {
+    return (
+      <TvDashboard
+        plants={plants}
+        alerts={alerts}
+        lastSyncedAt={lastSyncedAt}
+        onRefresh={() => loadAll(token)}
+        onCollectNow={handleCollectNow}
+        collecting={collecting}
+        onExit={() => {
+          setTvMode(false);
+          const url = new URL(window.location.href);
+          url.searchParams.delete("tv");
+          window.history.replaceState({}, "", url.toString());
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#070B14] text-slate-100">
       {/* Top Bar */}
@@ -847,6 +871,17 @@ export function MonitoramentoModule() {
           </div>
 
           <div className="flex items-center gap-3 text-sm">
+            <button
+              onClick={() => {
+                setTvMode(true);
+                const url = new URL(window.location.href);
+                url.searchParams.set("tv", "1");
+                window.history.replaceState({}, "", url.toString());
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-slate-200 font-semibold text-xs transition"
+            >
+              📺 Modo TV
+            </button>
             <button
               onClick={handleCollectNow}
               disabled={collecting}
