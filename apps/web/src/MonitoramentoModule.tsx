@@ -453,6 +453,16 @@ export function MonitoramentoModule() {
   }, [token, loadAll]);
 
   useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && selectedPlantId) {
+        setSelectedPlantId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedPlantId]);
+
+  useEffect(() => {
     if (!token || !selectedPlantId) {
       setPlantDetail(null);
       return;
@@ -942,7 +952,10 @@ export function MonitoramentoModule() {
             return (
               <button
                 key={id}
-                onClick={() => setTab(id)}
+                onClick={() => {
+                  setSelectedPlantId(null);
+                  setTab(id);
+                }}
                 className={`relative px-3.5 py-2.5 text-sm font-medium transition whitespace-nowrap flex items-center gap-2 ${
                   active
                     ? "text-white"
@@ -988,6 +1001,499 @@ export function MonitoramentoModule() {
       )}
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-6 space-y-6">
+        {selectedPlantId ? (
+          <section className="space-y-6">
+            {/* Full-Page Plant Header */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <button
+                  onClick={() => setSelectedPlantId(null)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition"
+                >
+                  ← Voltar para Usinas
+                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 className="text-3xl font-extrabold tracking-tight text-white">
+                    {plantDetail?.plant.name ?? "Carregando usina..."}
+                  </h2>
+                  {plantDetail?.plant.kwp && (
+                    <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/[0.08] text-xs font-semibold text-slate-200 tabular-nums">
+                      {Number(plantDetail.plant.kwp).toFixed(1)} kWp
+                    </span>
+                  )}
+                  {plantDetail?.plant.kind && (
+                    <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/[0.08] text-xs text-slate-300">
+                      {plantDetail.plant.kind === "hybrid" ? "Híbrida" : "On-Grid"}
+                    </span>
+                  )}
+                </div>
+                {plantDetail?.plant.city && (
+                  <p className="text-sm text-slate-400">
+                    {plantDetail.plant.city}
+                  </p>
+                )}
+              </div>
+
+              {plantDetail && (() => {
+                const latest =
+                  plantDetail.readings[plantDetail.readings.length - 1];
+                const st = getPlantStatusMeta({
+                  work_mode: latest?.work_mode ?? null,
+                  grid_status: latest?.grid_status ?? null,
+                });
+                return (
+                  <div
+                    className={`rounded-2xl px-5 py-3 flex items-center gap-4 ${st.badgeClass}`}
+                  >
+                    <span className={`h-3 w-3 rounded-full ${st.dotClass}`} />
+                    <div>
+                      <div className="font-bold text-sm">{st.label}</div>
+                      <div className="text-xs opacity-80">
+                        {st.sublabel} • {formatRelativeTime(latest?.ts ?? null)}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {loadingDetail && (
+              <div className="rounded-2xl bg-[#0F172A]/85 border border-white/[0.07] p-12 text-center text-sm text-slate-400">
+                Carregando telemetria completa da usina...
+              </div>
+            )}
+
+            {plantDetail && !loadingDetail && (() => {
+              const latest =
+                plantDetail.readings[plantDetail.readings.length - 1];
+              const todayEnergy =
+                plantDetail.dailyEnergy[plantDetail.dailyEnergy.length - 1];
+              const stationMap =
+                plantDetail.latestRaw?.station?.dataItemMap ??
+                plantDetail.latestRaw?.dataItemMap ??
+                {};
+              const rawDevices = plantDetail.latestRaw?.devices ?? [];
+              const inverters = rawDevices.filter(
+                (d) => d.devTypeId === 1 || d.devTypeId === 38
+              );
+              const batteries = rawDevices.filter((d) => d.devTypeId === 39);
+
+              const num = (v: unknown) => {
+                const n = Number(v);
+                return v !== null && v !== undefined && v !== "" && Number.isFinite(n)
+                  ? n
+                  : null;
+              };
+
+              const dayPower =
+                num(stationMap.day_power) ?? num(todayEnergy?.generated_kwh);
+              const monthPower = num(stationMap.month_power);
+              const totalPower = num(stationMap.total_power);
+              const totalIncome = num(stationMap.total_income);
+
+              return (
+                <>
+                  {/* Top Instantaneous + Accumulated KPI Strip */}
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 tabular-nums">
+                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
+                      <p className="text-xs text-slate-400">Potência PV Agora</p>
+                      <p className="text-2xl font-bold text-sky-400 mt-1.5">
+                        {formatKw(latest?.pv_w)}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
+                      <p className="text-xs text-slate-400">Energia da Celesc</p>
+                      <p className="text-2xl font-bold text-white mt-1.5">
+                        {latest?.grid_voltage_v
+                          ? `${Number(latest.grid_voltage_v).toFixed(1)} V`
+                          : "—"}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
+                      <p className="text-xs text-slate-400">Bateria</p>
+                      <p className="text-2xl font-bold text-emerald-400 mt-1.5">
+                        {latest?.battery_soc
+                          ? `${Math.round(Number(latest.battery_soc))}%`
+                          : "—"}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
+                      <p className="text-xs text-slate-400">Geração Hoje</p>
+                      <p className="text-2xl font-bold text-emerald-300 mt-1.5">
+                        {dayPower !== null ? `${dayPower.toFixed(1)} kWh` : "—"}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
+                      <p className="text-xs text-slate-400">Geração no Mês</p>
+                      <p className="text-2xl font-bold text-white mt-1.5">
+                        {monthPower !== null ? `${monthPower.toFixed(1)} kWh` : "—"}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
+                      <p className="text-xs text-slate-400">Total / Economia</p>
+                      <p className="text-xl font-bold text-amber-300 mt-1.5">
+                        {totalPower !== null
+                          ? totalPower >= 1000
+                            ? `${(totalPower / 1000).toFixed(2)} MWh`
+                            : `${totalPower.toFixed(0)} kWh`
+                          : "—"}
+                      </p>
+                      {totalIncome !== null && (
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          R${" "}
+                          {totalIncome.toLocaleString("pt-BR", {
+                            maximumFractionDigits: 0,
+                          })}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Main 2-Column Content Grid */}
+                  <div className="grid lg:grid-cols-2 gap-6">
+                    {/* Left Column: Power Curve + Inverters Telemetry */}
+                    <div className="space-y-6">
+                      <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
+                        <h3 className="text-base font-semibold text-white">
+                          Curva de Potência (24h)
+                        </h3>
+                        <PowerCurveSvg readings={plantDetail.readings} />
+                      </div>
+
+                      {inverters.length > 0 && (
+                        <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-4 tabular-nums">
+                          <h3 className="text-base font-semibold text-white">
+                            Telemetria dos Inversores ({inverters.length})
+                          </h3>
+                          {inverters.map((inv, idx) => {
+                            const m = inv.kpi.dataItemMap ?? {};
+                            const activeKw = num(m.active_power);
+                            const mpptKw = num(m.mppt_power);
+                            const eff = num(m.efficiency);
+                            const temp = num(m.temperature);
+                            const freq = num(m.elec_freq);
+                            const pf = num(m.power_factor);
+                            const dayCap = num(m.day_cap);
+                            const totalCap = num(m.total_cap);
+
+                            const strings: Array<{
+                              idx: number;
+                              u: number;
+                              i: number;
+                              w: number;
+                            }> = [];
+                            for (let s = 1; s <= 16; s += 1) {
+                              const u = num(m[`pv${s}_u`]) ?? 0;
+                              const i = num(m[`pv${s}_i`]) ?? 0;
+                              if (u > 0 || i > 0) {
+                                strings.push({ idx: s, u, i, w: u * i });
+                              }
+                            }
+
+                            const phases = [
+                              { label: "Fase A", u: num(m.a_u), i: num(m.a_i) },
+                              { label: "Fase B", u: num(m.b_u), i: num(m.b_i) },
+                              { label: "Fase C", u: num(m.c_u), i: num(m.c_i) },
+                            ].filter((ph) => (ph.u ?? 0) > 0 || (ph.i ?? 0) > 0);
+
+                            return (
+                              <div
+                                key={String(inv.kpi.devId ?? idx)}
+                                className="rounded-xl bg-[#070B14]/90 border border-white/[0.06] p-4 space-y-3"
+                              >
+                                <div className="flex items-center justify-between text-sm">
+                                  <span className="font-semibold text-white">
+                                    Inversor {inv.kpi.sn ?? `#${idx + 1}`}
+                                  </span>
+                                  <span className="text-xs px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-300">
+                                    {num(m.run_state) === 1
+                                      ? "Em operação"
+                                      : "Desconectado"}
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Potência AC
+                                    </span>
+                                    <span className="text-sky-300 font-semibold text-sm">
+                                      {activeKw !== null
+                                        ? `${activeKw.toFixed(2)} kW`
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Potência DC
+                                    </span>
+                                    <span className="text-slate-200 font-semibold text-sm">
+                                      {mpptKw !== null
+                                        ? `${mpptKw.toFixed(2)} kW`
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Eficiência
+                                    </span>
+                                    <span className="text-emerald-300 font-semibold text-sm">
+                                      {eff !== null ? `${eff.toFixed(1)}%` : "—"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Temperatura
+                                    </span>
+                                    <span className="text-slate-200 font-semibold text-sm">
+                                      {temp !== null
+                                        ? `${temp.toFixed(1)} °C`
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Frequência
+                                    </span>
+                                    <span className="text-slate-200">
+                                      {freq !== null
+                                        ? `${freq.toFixed(2)} Hz`
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Fator Potência
+                                    </span>
+                                    <span className="text-slate-200">
+                                      {pf !== null ? pf.toFixed(3) : "—"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Hoje (Inv.)
+                                    </span>
+                                    <span className="text-emerald-300">
+                                      {dayCap !== null
+                                        ? `${dayCap.toFixed(2)} kWh`
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500 block">
+                                      Acumulado
+                                    </span>
+                                    <span className="text-slate-200">
+                                      {totalCap !== null
+                                        ? `${totalCap.toFixed(0)} kWh`
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {phases.length > 0 && (
+                                  <div className="pt-2 border-t border-white/[0.06] flex flex-wrap gap-2 text-xs text-slate-300">
+                                    {phases.map((ph) => (
+                                      <span
+                                        key={ph.label}
+                                        className="bg-white/[0.05] px-2.5 py-1 rounded-lg"
+                                      >
+                                        {ph.label}: {ph.u?.toFixed(1) ?? "—"} V /{" "}
+                                        {ph.i?.toFixed(1) ?? "—"} A
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {strings.length > 0 && (
+                                  <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                                    <div className="text-xs font-medium text-slate-400">
+                                      Strings MPPT Ativas ({strings.length})
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                      {strings.map((s) => (
+                                        <div
+                                          key={s.idx}
+                                          className="flex justify-between bg-white/[0.04] px-3 py-1.5 rounded-lg"
+                                        >
+                                          <span className="text-slate-400 font-medium">
+                                            PV{s.idx}
+                                          </span>
+                                          <span className="text-slate-200">
+                                            {s.u.toFixed(0)} V • {s.i.toFixed(1)} A •{" "}
+                                            <strong className="text-sky-300">
+                                              {(s.w / 1000).toFixed(2)} kW
+                                            </strong>
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right Column: Daily Bars + Battery + Devices + Alerts */}
+                    <div className="space-y-6">
+                      <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
+                        <h3 className="text-base font-semibold text-white">
+                          Geração Diária (últimos 14 dias — kWh)
+                        </h3>
+                        {plantDetail.dailyEnergy.length === 0 ? (
+                          <p className="text-xs text-slate-500">
+                            Sem histórico diário ainda.
+                          </p>
+                        ) : (
+                          (() => {
+                            const slice = plantDetail.dailyEnergy.slice(-14);
+                            const maxKwh = Math.max(
+                              1,
+                              ...slice.map((d) => Number(d.generated_kwh ?? 0))
+                            );
+                            return (
+                              <div className="space-y-2.5 tabular-nums">
+                                {slice.map((d) => {
+                                  const val = Number(d.generated_kwh ?? 0);
+                                  const pct = Math.max(
+                                    3,
+                                    Math.round((val / maxKwh) * 100)
+                                  );
+                                  return (
+                                    <div
+                                      key={d.day}
+                                      className="flex items-center gap-3 text-xs"
+                                    >
+                                      <span className="w-12 text-slate-400">
+                                        {d.day.slice(5, 10)}
+                                      </span>
+                                      <div className="flex-1 h-3 bg-slate-800 rounded-full overflow-hidden">
+                                        <div
+                                          className="h-full bg-gradient-to-r from-emerald-500 to-teal-300 rounded-full"
+                                          style={{ width: `${pct}%` }}
+                                        />
+                                      </div>
+                                      <span className="w-16 text-right font-semibold text-slate-200">
+                                        {val.toFixed(1)} kWh
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()
+                        )}
+                      </div>
+
+                      {batteries.length > 0 && (
+                        <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-sky-500/30 p-6 space-y-3 tabular-nums">
+                          <h3 className="text-base font-semibold text-sky-300">
+                            Bateria LUNA2000 ({batteries.length})
+                          </h3>
+                          {batteries.map((bat, idx) => {
+                            const m = bat.kpi.dataItemMap ?? {};
+                            return (
+                              <div
+                                key={String(bat.kpi.devId ?? idx)}
+                                className="grid grid-cols-3 gap-3 text-sm bg-[#070B14]/90 p-4 rounded-xl border border-white/[0.06]"
+                              >
+                                <div>
+                                  <span className="text-xs text-slate-400 block">
+                                    Carga (SOC)
+                                  </span>
+                                  <strong className="text-lg text-emerald-400">
+                                    {num(m.battery_soc) !== null
+                                      ? `${num(m.battery_soc)!.toFixed(0)}%`
+                                      : "—"}
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span className="text-xs text-slate-400 block">
+                                    Potência
+                                  </span>
+                                  <strong className="text-lg text-sky-300">
+                                    {num(m.ch_discharge_power) !== null
+                                      ? `${num(m.ch_discharge_power)!.toFixed(0)} W`
+                                      : "—"}
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span className="text-xs text-slate-400 block">
+                                    Barramento
+                                  </span>
+                                  <strong className="text-lg text-slate-200">
+                                    {num(m.busbar_u) !== null
+                                      ? `${num(m.busbar_u)!.toFixed(1)} V`
+                                      : "—"}
+                                  </strong>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {(plantDetail.devices?.length ?? 0) > 0 && (
+                        <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
+                          <h3 className="text-base font-semibold text-white">
+                            Equipamentos Instalados ({plantDetail.devices!.length})
+                          </h3>
+                          <div className="space-y-2 text-xs">
+                            {plantDetail.devices!.map((dev) => (
+                              <div
+                                key={dev.id}
+                                className="flex items-center justify-between bg-[#070B14]/90 border border-white/[0.05] px-4 py-2.5 rounded-xl"
+                              >
+                                <div>
+                                  <span className="font-semibold text-slate-200 text-sm">
+                                    {dev.model ?? "Equipamento"}
+                                  </span>
+                                  <span className="ml-2 text-[10px] uppercase px-2 py-0.5 rounded bg-white/[0.06] text-slate-400">
+                                    {dev.kind}
+                                  </span>
+                                </div>
+                                <span className="font-mono text-slate-400">
+                                  {dev.serial ?? dev.provider_device_id}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
+                        <h3 className="text-base font-semibold text-white">
+                          Alertas da Usina ({plantDetail.alerts.length})
+                        </h3>
+                        {plantDetail.alerts.length === 0 ? (
+                          <p className="text-xs text-slate-500">
+                            Nenhum alerta registrado para esta usina.
+                          </p>
+                        ) : (
+                          plantDetail.alerts.map((a) => (
+                            <div
+                              key={a.id}
+                              className="p-3.5 rounded-xl bg-[#070B14]/90 border border-white/[0.06] text-xs flex justify-between items-center"
+                            >
+                              <span className="font-semibold text-slate-200">
+                                {ALERT_LABELS[a.type] ?? a.type} ({a.severity})
+                              </span>
+                              <span className="text-slate-400">{a.status}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+          </section>
+        ) : (
+          <>
         {tab === "usinas" && (
           <section className="space-y-6">
             {/* Attention Banner (only shown when there are plants in backup or fault) */}
@@ -1946,475 +2452,9 @@ export function MonitoramentoModule() {
             </pre>
           </section>
         )}
+          </>
+        )}
       </main>
-
-      {/* Plant Detail Drawer */}
-      {selectedPlantId && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex justify-end"
-          onClick={() => setSelectedPlantId(null)}
-        >
-          <div
-            className="w-full max-w-xl bg-[#0B1220] border-l border-white/[0.08] h-full overflow-y-auto p-6 space-y-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex justify-between items-start gap-4">
-              <div>
-                <p className="text-[11px] uppercase tracking-widest text-emerald-400 font-semibold">
-                  Detalhe da Usina
-                </p>
-                <h2 className="text-2xl font-bold tracking-tight text-white mt-1">
-                  {plantDetail?.plant.name ?? "Carregando..."}
-                </h2>
-                {plantDetail?.plant.city && (
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {plantDetail.plant.city}
-                  </p>
-                )}
-              </div>
-              <button
-                onClick={() => setSelectedPlantId(null)}
-                className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200 transition"
-              >
-                Fechar ✕
-              </button>
-            </div>
-
-            {loadingDetail && (
-              <p className="text-sm text-slate-400">Carregando leituras...</p>
-            )}
-
-            {plantDetail && !loadingDetail && (
-              <>
-                {(() => {
-                  const latest =
-                    plantDetail.readings[plantDetail.readings.length - 1];
-                  const todayEnergy =
-                    plantDetail.dailyEnergy[plantDetail.dailyEnergy.length - 1];
-                  const st = getPlantStatusMeta({
-                    work_mode: latest?.work_mode ?? null,
-                    grid_status: latest?.grid_status ?? null,
-                  });
-
-                  return (
-                    <>
-                      <div
-                        className={`rounded-2xl p-4 flex items-center justify-between ${st.badgeClass}`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className={`h-2.5 w-2.5 rounded-full ${st.dotClass}`} />
-                          <div>
-                            <div className="font-semibold text-sm">{st.label}</div>
-                            <div className="text-xs opacity-80">{st.sublabel}</div>
-                          </div>
-                        </div>
-                        <span className="text-xs opacity-75 tabular-nums">
-                          {formatRelativeTime(latest?.ts ?? null)}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3 tabular-nums">
-                        <div className="rounded-xl bg-[#0F172A] border border-white/[0.07] p-4">
-                          <p className="text-xs text-slate-400">Potência PV</p>
-                          <p className="text-xl font-bold text-sky-400 mt-1">
-                            {formatKw(latest?.pv_w)}
-                          </p>
-                        </div>
-                        <div className="rounded-xl bg-[#0F172A] border border-white/[0.07] p-4">
-                          <p className="text-xs text-slate-400">
-                            Energia da Celesc
-                          </p>
-                          <p className="text-xl font-bold text-white mt-1">
-                            {latest?.grid_voltage_v
-                              ? `${Number(latest.grid_voltage_v).toFixed(1)} V`
-                              : "—"}
-                          </p>
-                        </div>
-                        <div className="rounded-xl bg-[#0F172A] border border-white/[0.07] p-4">
-                          <p className="text-xs text-slate-400">Bateria</p>
-                          <p className="text-xl font-bold text-emerald-400 mt-1">
-                            {latest?.battery_soc
-                              ? `${Math.round(Number(latest.battery_soc))}%`
-                              : "—"}
-                          </p>
-                        </div>
-                        <div className="rounded-xl bg-[#0F172A] border border-white/[0.07] p-4">
-                          <p className="text-xs text-slate-400">
-                            Último dia (kWh)
-                          </p>
-                          <p className="text-xl font-bold text-emerald-300 mt-1">
-                            {todayEnergy?.generated_kwh
-                              ? `${Number(todayEnergy.generated_kwh).toFixed(1)} kWh`
-                              : "—"}
-                          </p>
-                        </div>
-                      </div>
-                    </>
-                  );
-                })()}
-
-                {/* Full Huawei Station Totals + Device Telemetry + MPPT Strings */}
-                {(() => {
-                  const stationMap =
-                    plantDetail.latestRaw?.station?.dataItemMap ??
-                    plantDetail.latestRaw?.dataItemMap ??
-                    {};
-                  const rawDevices = plantDetail.latestRaw?.devices ?? [];
-                  const inverters = rawDevices.filter(
-                    (d) => d.devTypeId === 1 || d.devTypeId === 38
-                  );
-                  const batteries = rawDevices.filter((d) => d.devTypeId === 39);
-
-                  const num = (v: unknown) => {
-                    const n = Number(v);
-                    return v !== null && v !== undefined && v !== "" && Number.isFinite(n)
-                      ? n
-                      : null;
-                  };
-
-                  const dayPower = num(stationMap.day_power);
-                  const monthPower = num(stationMap.month_power);
-                  const totalPower = num(stationMap.total_power);
-                  const totalIncome = num(stationMap.total_income);
-
-                  return (
-                    <>
-                      {(dayPower !== null || monthPower !== null || totalPower !== null) && (
-                        <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 space-y-3 tabular-nums">
-                          <h3 className="text-sm font-semibold text-white">
-                            Resumo Acumulado da Usina
-                          </h3>
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                            <div className="rounded-xl bg-[#070B14] p-3 border border-white/[0.05]">
-                              <div className="text-slate-400">Hoje</div>
-                              <div className="text-base font-bold text-emerald-300 mt-0.5">
-                                {dayPower !== null ? `${dayPower.toFixed(1)} kWh` : "—"}
-                              </div>
-                            </div>
-                            <div className="rounded-xl bg-[#070B14] p-3 border border-white/[0.05]">
-                              <div className="text-slate-400">Mês</div>
-                              <div className="text-base font-bold text-white mt-0.5">
-                                {monthPower !== null ? `${monthPower.toFixed(1)} kWh` : "—"}
-                              </div>
-                            </div>
-                            <div className="rounded-xl bg-[#070B14] p-3 border border-white/[0.05]">
-                              <div className="text-slate-400">Total</div>
-                              <div className="text-base font-bold text-sky-300 mt-0.5">
-                                {totalPower !== null
-                                  ? totalPower >= 1000
-                                    ? `${(totalPower / 1000).toFixed(2)} MWh`
-                                    : `${totalPower.toFixed(0)} kWh`
-                                  : "—"}
-                              </div>
-                            </div>
-                            <div className="rounded-xl bg-[#070B14] p-3 border border-white/[0.05]">
-                              <div className="text-slate-400">Economia Total</div>
-                              <div className="text-base font-bold text-amber-300 mt-0.5">
-                                {totalIncome !== null
-                                  ? `R$ ${totalIncome.toLocaleString("pt-BR", {
-                                      maximumFractionDigits: 0,
-                                    })}`
-                                  : "—"}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {inverters.length > 0 && (
-                        <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 space-y-4 tabular-nums">
-                          <h3 className="text-sm font-semibold text-white">
-                            Telemetria dos Inversores ({inverters.length})
-                          </h3>
-                          {inverters.map((inv, idx) => {
-                            const m = inv.kpi.dataItemMap ?? {};
-                            const activeKw = num(m.active_power);
-                            const mpptKw = num(m.mppt_power);
-                            const eff = num(m.efficiency);
-                            const temp = num(m.temperature);
-                            const freq = num(m.elec_freq);
-                            const pf = num(m.power_factor);
-                            const dayCap = num(m.day_cap);
-                            const totalCap = num(m.total_cap);
-
-                            const strings: Array<{ idx: number; u: number; i: number; w: number }> = [];
-                            for (let s = 1; s <= 16; s += 1) {
-                              const u = num(m[`pv${s}_u`]) ?? 0;
-                              const i = num(m[`pv${s}_i`]) ?? 0;
-                              if (u > 0 || i > 0) {
-                                strings.push({ idx: s, u, i, w: u * i });
-                              }
-                            }
-
-                            const phases = [
-                              { label: "Fase A", u: num(m.a_u), i: num(m.a_i) },
-                              { label: "Fase B", u: num(m.b_u), i: num(m.b_i) },
-                              { label: "Fase C", u: num(m.c_u), i: num(m.c_i) },
-                            ].filter((ph) => (ph.u ?? 0) > 0 || (ph.i ?? 0) > 0);
-
-                            return (
-                              <div
-                                key={String(inv.kpi.devId ?? idx)}
-                                className="rounded-xl bg-[#070B14] border border-white/[0.06] p-4 space-y-3"
-                              >
-                                <div className="flex items-center justify-between text-xs">
-                                  <span className="font-semibold text-white">
-                                    Inversor {inv.kpi.sn ?? `#${idx + 1}`}
-                                  </span>
-                                  <span className="text-slate-400">
-                                    {num(m.run_state) === 1 ? "Em operação" : "Desconectado"}
-                                  </span>
-                                </div>
-
-                                <div className="grid grid-cols-3 gap-2 text-xs">
-                                  <div>
-                                    <span className="text-slate-500">AC: </span>
-                                    <span className="text-sky-300 font-semibold">
-                                      {activeKw !== null ? `${activeKw.toFixed(2)} kW` : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500">DC: </span>
-                                    <span className="text-slate-200 font-semibold">
-                                      {mpptKw !== null ? `${mpptKw.toFixed(2)} kW` : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500">Eficiência: </span>
-                                    <span className="text-emerald-300 font-semibold">
-                                      {eff !== null ? `${eff.toFixed(1)}%` : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500">Temp: </span>
-                                    <span className="text-slate-200">
-                                      {temp !== null ? `${temp.toFixed(1)} °C` : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500">Freq: </span>
-                                    <span className="text-slate-200">
-                                      {freq !== null ? `${freq.toFixed(2)} Hz` : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500">FP: </span>
-                                    <span className="text-slate-200">
-                                      {pf !== null ? pf.toFixed(3) : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500">Hoje: </span>
-                                    <span className="text-emerald-300">
-                                      {dayCap !== null ? `${dayCap.toFixed(2)} kWh` : "—"}
-                                    </span>
-                                  </div>
-                                  <div className="col-span-2">
-                                    <span className="text-slate-500">Acumulado: </span>
-                                    <span className="text-slate-200">
-                                      {totalCap !== null ? `${totalCap.toFixed(0)} kWh` : "—"}
-                                    </span>
-                                  </div>
-                                </div>
-
-                                {phases.length > 0 && (
-                                  <div className="pt-2 border-t border-white/[0.06] flex flex-wrap gap-3 text-[11px] text-slate-300">
-                                    {phases.map((ph) => (
-                                      <span key={ph.label} className="bg-white/[0.04] px-2 py-1 rounded">
-                                        {ph.label}: {ph.u?.toFixed(1) ?? "—"} V / {ph.i?.toFixed(1) ?? "—"} A
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {strings.length > 0 && (
-                                  <div className="pt-2 border-t border-white/[0.06] space-y-1">
-                                    <div className="text-[11px] font-medium text-slate-400">
-                                      Strings MPPT Ativas
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                                      {strings.map((s) => (
-                                        <div
-                                          key={s.idx}
-                                          className="flex justify-between bg-white/[0.03] px-2.5 py-1 rounded"
-                                        >
-                                          <span className="text-slate-400">PV{s.idx}</span>
-                                          <span className="text-slate-200">
-                                            {s.u.toFixed(0)}V • {s.i.toFixed(1)}A •{" "}
-                                            <strong className="text-sky-300">
-                                              {(s.w / 1000).toFixed(2)} kW
-                                            </strong>
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {batteries.length > 0 && (
-                        <div className="rounded-2xl bg-[#0F172A] border border-sky-500/25 p-5 space-y-3 tabular-nums">
-                          <h3 className="text-sm font-semibold text-sky-300">
-                            Bateria LUNA2000 ({batteries.length})
-                          </h3>
-                          {batteries.map((bat, idx) => {
-                            const m = bat.kpi.dataItemMap ?? {};
-                            return (
-                              <div
-                                key={String(bat.kpi.devId ?? idx)}
-                                className="grid grid-cols-3 gap-2 text-xs bg-[#070B14] p-3 rounded-xl border border-white/[0.06]"
-                              >
-                                <div>
-                                  <span className="text-slate-400">Carga (SOC): </span>
-                                  <strong className="text-emerald-400">
-                                    {num(m.battery_soc) !== null
-                                      ? `${num(m.battery_soc)!.toFixed(0)}%`
-                                      : "—"}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span className="text-slate-400">Potência: </span>
-                                  <strong className="text-sky-300">
-                                    {num(m.ch_discharge_power) !== null
-                                      ? `${num(m.ch_discharge_power)!.toFixed(0)} W`
-                                      : "—"}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span className="text-slate-400">Barramento: </span>
-                                  <strong className="text-slate-200">
-                                    {num(m.busbar_u) !== null
-                                      ? `${num(m.busbar_u)!.toFixed(1)} V`
-                                      : "—"}
-                                  </strong>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {(plantDetail.devices?.length ?? 0) > 0 && (
-                        <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 space-y-2.5">
-                          <h3 className="text-sm font-semibold text-white">
-                            Equipamentos Instalados ({plantDetail.devices!.length})
-                          </h3>
-                          <div className="space-y-1.5 text-xs">
-                            {plantDetail.devices!.map((dev) => (
-                              <div
-                                key={dev.id}
-                                className="flex items-center justify-between bg-[#070B14] border border-white/[0.05] px-3 py-2 rounded-xl"
-                              >
-                                <div>
-                                  <span className="font-medium text-slate-200">
-                                    {dev.model ?? "Equipamento"}
-                                  </span>
-                                  <span className="ml-2 text-[10px] uppercase px-1.5 py-0.5 rounded bg-white/[0.06] text-slate-400">
-                                    {dev.kind}
-                                  </span>
-                                </div>
-                                <span className="font-mono text-slate-500">
-                                  {dev.serial ?? dev.provider_device_id}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
-
-                {/* Power Curve Chart */}
-                <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 space-y-3">
-                  <h3 className="text-sm font-semibold text-white">
-                    Curva de Potência (24h)
-                  </h3>
-                  <PowerCurveSvg readings={plantDetail.readings} />
-                </div>
-
-                {/* Daily Generation Bar Chart */}
-                <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 space-y-3">
-                  <h3 className="text-sm font-semibold text-white">
-                    Geração Diária (últimos 14 dias — kWh)
-                  </h3>
-                  {plantDetail.dailyEnergy.length === 0 ? (
-                    <p className="text-xs text-slate-500">
-                      Sem histórico diário ainda.
-                    </p>
-                  ) : (
-                    (() => {
-                      const slice = plantDetail.dailyEnergy.slice(-14);
-                      const maxKwh = Math.max(
-                        1,
-                        ...slice.map((d) => Number(d.generated_kwh ?? 0))
-                      );
-                      return (
-                        <div className="space-y-2 tabular-nums">
-                          {slice.map((d) => {
-                            const val = Number(d.generated_kwh ?? 0);
-                            const pct = Math.max(
-                              3,
-                              Math.round((val / maxKwh) * 100)
-                            );
-                            return (
-                              <div
-                                key={d.day}
-                                className="flex items-center gap-3 text-xs"
-                              >
-                                <span className="w-12 text-slate-400">
-                                  {d.day.slice(5, 10)}
-                                </span>
-                                <div className="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                                  <div
-                                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-300 rounded-full"
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                                <span className="w-14 text-right font-medium text-slate-200">
-                                  {val.toFixed(1)}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })()
-                  )}
-                </div>
-
-                {/* Plant Alerts */}
-                <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 space-y-2.5">
-                  <h3 className="text-sm font-semibold text-white">
-                    Alertas da Usina ({plantDetail.alerts.length})
-                  </h3>
-                  {plantDetail.alerts.length === 0 ? (
-                    <p className="text-xs text-slate-500">
-                      Nenhum alerta para esta usina.
-                    </p>
-                  ) : (
-                    plantDetail.alerts.map((a) => (
-                      <div
-                        key={a.id}
-                        className="p-3 rounded-xl bg-[#070B14] border border-white/[0.06] text-xs flex justify-between items-center"
-                      >
-                        <span className="font-semibold text-slate-200">
-                          {ALERT_LABELS[a.type] ?? a.type} ({a.severity})
-                        </span>
-                        <span className="text-slate-400">{a.status}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
 
       <footer className="border-t border-white/[0.06] px-6 py-4 text-xs text-slate-500">
         <div className="max-w-7xl mx-auto flex flex-wrap justify-between gap-2">
