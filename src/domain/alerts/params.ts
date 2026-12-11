@@ -30,6 +30,16 @@ export interface AlertRuleParams {
     windowMinutes: number;
     severity: AlertSeverity;
   };
+  stringDiagnostics: {
+    windowStartHour: number;
+    windowEndHour: number;
+    minInverterPowerW: number;
+    minActiveCurrentA: number;
+    minBaselineSamples: number;
+    consecutiveCycles: number;
+    warningDeviationPct: number;
+    criticalDeviationPct: number;
+  };
 }
 
 export const DEFAULT_ALERT_PARAMS: AlertRuleParams = {
@@ -62,6 +72,16 @@ export const DEFAULT_ALERT_PARAMS: AlertRuleParams = {
     windowMinutes: 15,
     severity: "alta",
   },
+  stringDiagnostics: {
+    windowStartHour: 9,
+    windowEndHour: 16,
+    minInverterPowerW: 800,
+    minActiveCurrentA: 0.5,
+    minBaselineSamples: 3,
+    consecutiveCycles: 3,
+    warningDeviationPct: 30,
+    criticalDeviationPct: 55,
+  },
 };
 
 export type PartialAlertRuleParams = {
@@ -93,6 +113,10 @@ export function mergeAlertParams(
     regionalOutage: {
       ...DEFAULT_ALERT_PARAMS.regionalOutage,
       ...overrides.regionalOutage,
+    },
+    stringDiagnostics: {
+      ...DEFAULT_ALERT_PARAMS.stringDiagnostics,
+      ...overrides.stringDiagnostics,
     },
   };
 }

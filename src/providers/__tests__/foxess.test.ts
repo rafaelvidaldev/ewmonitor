@@ -167,6 +167,60 @@ describe("FoxEssAdapter (signature, rate-limit backoff & unit conversion)", () =
     expect(attempts).toBe(3);
     expect(delays).toEqual([150, 300]);
   });
+
+  it("maps Fox ESS per-inverter MPPT telemetry (pv1..pvN, AC power, temperature)", async () => {
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/op/v0/device/real/query")) {
+        return jsonResponse({
+          errno: 0,
+          result: [
+            {
+              deviceSN: "FOX-SN-001",
+              time: "2026-12-10T15:00:00Z",
+              datas: [
+                { variable: "pvPower", value: 4.8, unit: "kW" },
+                { variable: "generationPower", value: 4.65, unit: "kW" },
+                { variable: "invTemperation", value: 43.2, unit: "℃" },
+                { variable: "RVolt", value: 222.0, unit: "V" },
+                { variable: "pv1Volt", value: 540, unit: "V" },
+                { variable: "pv1Current", value: 4.5, unit: "A" },
+                { variable: "pv1Power", value: 2.43, unit: "kW" },
+                { variable: "pv2Volt", value: 535, unit: "V" },
+                { variable: "pv2Current", value: 4.4, unit: "A" },
+                { variable: "pv2Power", value: 2.354, unit: "kW" },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse({ errno: 404 }, 404);
+    });
+
+    const adapter = new FoxEssAdapter({
+      credentials: { apiKey: "fox-key" },
+      fetch: mockFetch,
+      minIntervalMs: 0,
+      sleep: async () => {},
+    });
+
+    const invReadings = await adapter.fetchInverterReadings([
+      { providerPlantId: "FOX-SN-001", providerDeviceId: "FOX-SN-001" },
+    ]);
+    expect(invReadings).toHaveLength(1);
+    expect(invReadings[0]).toMatchObject({
+      providerPlantId: "FOX-SN-001",
+      providerDeviceId: "FOX-SN-001",
+      acPowerW: 4650,
+      dcPowerW: 4784,
+      temperatureC: 43.2,
+      gridVoltageV: 222,
+    });
+    expect(invReadings[0].mppts).toEqual([
+      { index: 1, voltageV: 540, currentA: 4.5, powerW: 2430 },
+      { index: 2, voltageV: 535, currentA: 4.4, powerW: 2354 },
+    ]);
+  });
 });
 
 describe("FoxESS mapper — real fixtures (fixtures/foxess/*.json)", () => {

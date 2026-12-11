@@ -2,15 +2,19 @@ import crypto from "node:crypto";
 import type { FetchLike, ProviderAdapter } from "../domain/adapter.js";
 import type {
   NormalizedDailyEnergy,
+  NormalizedInverterReading,
   NormalizedReading,
   PlantRef,
 } from "../domain/types.js";
 import { explainFoxEssError } from "./errors.js";
 import {
+  mapFoxEssDevice,
   mapFoxEssDeviceToPlantRef,
+  mapFoxEssRealQueryToInverterReading,
   mapFoxEssRealQueryToReading,
   mapFoxEssReportToDailyEnergy,
   type FoxEssDeviceRaw,
+  type FoxEssMappedDevice,
   type FoxEssRealQueryResult,
   type FoxEssReportItem,
 } from "./foxess.map.js";
@@ -200,6 +204,44 @@ export class FoxEssAdapter implements ProviderAdapter {
     }
 
     return all;
+  }
+
+  async listDevices(plants: PlantRef[]): Promise<FoxEssMappedDevice[]> {
+    return plants.map((p) =>
+      mapFoxEssDevice(
+        (p.raw as FoxEssDeviceRaw | undefined) ?? {
+          deviceSN: p.providerPlantId,
+          stationName: p.name,
+        }
+      )
+    );
+  }
+
+  async fetchInverterReadings(
+    inverters: Array<{ providerPlantId: string; providerDeviceId: string }>
+  ): Promise<NormalizedInverterReading[]> {
+    const out: NormalizedInverterReading[] = [];
+    for (const inv of inverters) {
+      try {
+        const result = await this.postPath<FoxEssRealQueryResult[]>(
+          "/op/v0/device/real/query",
+          { sn: inv.providerDeviceId, variables: [] }
+        );
+        const first = result?.[0];
+        if (first) {
+          out.push(
+            mapFoxEssRealQueryToInverterReading(
+              inv.providerDeviceId,
+              first,
+              this.now()
+            )
+          );
+        }
+      } catch {
+        // Error on one inverter never stops the batch
+      }
+    }
+    return out;
   }
 
   async fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]> {

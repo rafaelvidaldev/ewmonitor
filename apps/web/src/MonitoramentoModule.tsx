@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch, UnauthorizedError } from "./lib/api";
 import { TvDashboard } from "./TvDashboard";
+import {
+  PlantDetailView,
+  type PlantDetailData,
+} from "./components/PlantDetailView";
+import { CustomersPanel } from "./components/CustomersPanel";
+import {
+  ParamsPanel,
+  type AlertParamsShape,
+} from "./components/ParamsPanel";
 
 /**
  * Metadata for registering this module in ApexSol's Module Gate (off by default).
@@ -66,46 +75,8 @@ interface PlantRow {
   month_kwh?: string | null;
   total_kwh?: string | null;
   device_count?: number;
-}
-
-interface PlantDevice {
-  id: string;
-  provider_device_id: string;
-  kind: "inverter" | "battery" | "meter" | "other";
-  model: string | null;
-  serial: string | null;
-}
-
-interface PlantDetail {
-  plant: PlantRow;
-  devices?: PlantDevice[];
-  latestRaw?: {
-    station?: { dataItemMap?: Record<string, unknown> };
-    dataItemMap?: Record<string, unknown>;
-    devices?: Array<{
-      devTypeId: number;
-      kpi: { devId?: number | string; sn?: string; dataItemMap?: Record<string, unknown> };
-    }>;
-  } | null;
-  readings: Array<{
-    ts: string;
-    pv_w: string | null;
-    load_w: string | null;
-    grid_w?: string | null;
-    battery_w?: string | null;
-    battery_soc: string | null;
-    grid_voltage_v: string | null;
-    grid_status: string;
-    work_mode: string;
-  }>;
-  dailyEnergy: Array<{
-    day: string;
-    generated_kwh: string | null;
-    consumed_kwh: string | null;
-    exported_kwh: string | null;
-    imported_kwh: string | null;
-  }>;
-  alerts: AlertRow[];
+  open_alert_count?: number;
+  has_critical_alert?: boolean;
 }
 
 interface AlertRow {
@@ -229,99 +200,9 @@ const ALERT_LABELS: Record<string, string> = {
   inverter_fault: "Falha no inversor",
   zero_generation: "Geração zero de dia",
   regional_outage: "Queda regional",
+  string_loss: "Perda de string / MPPT",
+  string_deviation: "Desvio em entrada MPPT",
 };
-
-function PowerCurveSvg({
-  readings,
-}: {
-  readings: PlantDetail["readings"];
-}) {
-  const points = readings
-    .map((r) => ({
-      ts: new Date(r.ts),
-      kw: Number(r.pv_w ?? 0) / 1000,
-    }))
-    .filter((p) => Number.isFinite(p.kw));
-
-  if (points.length < 2) {
-    return (
-      <p className="text-xs text-slate-500 py-6 text-center">
-        Coleta mais leituras ao longo do dia para desenhar a curva de potência.
-      </p>
-    );
-  }
-
-  const width = 480;
-  const height = 140;
-  const padX = 12;
-  const padY = 14;
-  const maxKw = Math.max(0.5, ...points.map((p) => p.kw));
-
-  const coords = points.map((p, idx) => {
-    const x =
-      padX + (idx / Math.max(1, points.length - 1)) * (width - padX * 2);
-    const y = height - padY - (p.kw / maxKw) * (height - padY * 2);
-    return { x, y, kw: p.kw, ts: p.ts };
-  });
-
-  const linePath = coords
-    .map((c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-    .join(" ");
-  const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(
-    height - padY
-  ).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(height - padY).toFixed(1)} Z`;
-
-  return (
-    <div className="space-y-2">
-      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
-        <span>Pico: {maxKw.toFixed(2)} kW</span>
-        <span>{points.length} leituras (24h)</span>
-      </div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-36 overflow-visible"
-      >
-        <defs>
-          <linearGradient id="pvAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.35" />
-            <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
-        <line
-          x1={padX}
-          y1={height - padY}
-          x2={width - padX}
-          y2={height - padY}
-          stroke="rgba(148,163,184,0.15)"
-          strokeWidth="1"
-        />
-        <path d={areaPath} fill="url(#pvAreaGrad)" />
-        <path
-          d={linePath}
-          fill="none"
-          stroke="#38BDF8"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <div className="flex justify-between text-[11px] text-slate-500 tabular-nums">
-        <span>
-          {points[0].ts.toLocaleTimeString("pt-BR", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
-        </span>
-        <span>
-          {points[points.length - 1].ts.toLocaleTimeString("pt-BR", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
-        </span>
-      </div>
-    </div>
-  );
-}
 
 export function MonitoramentoModule() {
   const [token, setToken] = useState<string | null>(() =>
@@ -340,7 +221,7 @@ export function MonitoramentoModule() {
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [customers, setCustomers] = useState<CustomerRow[]>([]);
   const [health, setHealth] = useState<HealthSummary | null>(null);
-  const [alertParams, setAlertParams] = useState<Record<string, unknown> | null>(
+  const [alertParams, setAlertParams] = useState<AlertParamsShape | null>(
     null
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -351,12 +232,14 @@ export function MonitoramentoModule() {
     return params.get("tv") === "1";
   });
 
-  // Selected plant detail drawer
+  // Selected plant full-page detail
   const [selectedPlantId, setSelectedPlantId] = useState<string | null>(null);
-  const [plantDetail, setPlantDetail] = useState<PlantDetail | null>(null);
+  const [detailRange, setDetailRange] = useState<"day" | "week" | "month">("day");
+  const [plantDetail, setPlantDetail] = useState<PlantDetailData | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
-  // Filters & sorting
+  // Filters, view mode & sorting
+  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
   const [plantSearch, setPlantSearch] = useState("");
   const [brandFilter, setBrandFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -366,7 +249,7 @@ export function MonitoramentoModule() {
   // New credential form
   const [credProvider, setCredProvider] = useState<
     "huawei" | "foxess" | "fronius"
-  >("huawei");
+  >("fronius");
   const [credLabel, setCredLabel] = useState("");
   const [credBaseUrl, setCredBaseUrl] = useState(
     "https://la5.fusionsolar.huawei.com/thirdData/"
@@ -382,14 +265,6 @@ export function MonitoramentoModule() {
   const [froniusUserId, setFroniusUserId] = useState("");
   const [froniusPassword, setFroniusPassword] = useState("");
 
-  // Customer create + link forms
-  const [newCustName, setNewCustName] = useState("");
-  const [newCustEmail, setNewCustEmail] = useState("");
-  const [newCustPassword, setNewCustPassword] = useState("");
-  const [newCustPlantId, setNewCustPlantId] = useState("");
-  const [linkPlantId, setLinkPlantId] = useState("");
-  const [linkUserId, setLinkUserId] = useState("");
-
   const loadAll = useCallback(async (authToken: string) => {
     try {
       const me = await apiFetch<{
@@ -404,7 +279,7 @@ export function MonitoramentoModule() {
       const [plantsRes, alertsRes, paramsRes] = await Promise.all([
         apiFetch<{ plants: PlantRow[] }>("/api/plants", { token: authToken }),
         apiFetch<{ alerts: AlertRow[] }>("/api/alerts", { token: authToken }),
-        apiFetch<{ params: Record<string, unknown> }>("/api/alert-params", {
+        apiFetch<{ params: AlertParamsShape }>("/api/alert-params", {
           token: authToken,
         }),
       ]);
@@ -462,17 +337,28 @@ export function MonitoramentoModule() {
     return () => window.removeEventListener("keydown", onKey);
   }, [selectedPlantId]);
 
-  useEffect(() => {
+  const loadPlantDetail = useCallback(async () => {
     if (!token || !selectedPlantId) {
       setPlantDetail(null);
       return;
     }
     setLoadingDetail(true);
-    apiFetch<PlantDetail>(`/api/plants/${selectedPlantId}`, { token })
-      .then((d) => setPlantDetail(d))
-      .catch(() => setPlantDetail(null))
-      .finally(() => setLoadingDetail(false));
-  }, [token, selectedPlantId]);
+    try {
+      const d = await apiFetch<PlantDetailData>(
+        `/api/plants/${selectedPlantId}?range=${detailRange}`,
+        { token }
+      );
+      setPlantDetail(d);
+    } catch {
+      setPlantDetail(null);
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, [token, selectedPlantId, detailRange]);
+
+  useEffect(() => {
+    void loadPlantDetail();
+  }, [loadPlantDetail]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -642,47 +528,6 @@ export function MonitoramentoModule() {
     await loadAll(token);
   }
 
-  async function handleCreateCustomer(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token || !tenantId) return;
-    setStatusMessage("Criando acesso do cliente...");
-    try {
-      await apiFetch("/api/customers", {
-        method: "POST",
-        token,
-        body: JSON.stringify({
-          tenantId,
-          name: newCustName,
-          email: newCustEmail,
-          password: newCustPassword,
-          plantIds: newCustPlantId ? [newCustPlantId] : [],
-        }),
-      });
-      setNewCustName("");
-      setNewCustEmail("");
-      setNewCustPassword("");
-      setNewCustPlantId("");
-      setStatusMessage("Cliente criado e pronto para acessar o app!");
-      await loadAll(token);
-    } catch (err) {
-      setStatusMessage(
-        err instanceof Error ? err.message : "Erro ao criar cliente"
-      );
-    }
-  }
-
-  async function handleLinkCustomer(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token || !linkPlantId || !linkUserId) return;
-    await apiFetch("/api/customers/link", {
-      method: "POST",
-      token,
-      body: JSON.stringify({ plantId: linkPlantId, userId: linkUserId }),
-    });
-    setStatusMessage("Usina vinculada ao cliente!");
-    await loadAll(token);
-  }
-
   const kpis = useMemo(() => {
     let online = 0;
     let backup = 0;
@@ -692,6 +537,7 @@ export function MonitoramentoModule() {
     let maxPvW = 1;
     let totalTodayKwh = 0;
     let generatingCount = 0;
+    let plantsWithAlerts = 0;
 
     for (const p of plants) {
       const st = getPlantStatusMeta(p).key;
@@ -699,6 +545,10 @@ export function MonitoramentoModule() {
       else if (st === "backup") backup += 1;
       else if (st === "fault") fault += 1;
       else offline += 1;
+
+      if ((p.open_alert_count ?? 0) > 0) {
+        plantsWithAlerts += 1;
+      }
 
       const pv = Number(p.pv_w ?? 0);
       if (Number.isFinite(pv) && pv > 0) {
@@ -721,6 +571,7 @@ export function MonitoramentoModule() {
       backup,
       fault,
       offline,
+      plantsWithAlerts,
       totalPvKw: totalPvW / 1000,
       maxPvW,
       totalTodayKwh,
@@ -741,12 +592,24 @@ export function MonitoramentoModule() {
       const matchesStatus =
         statusFilter === "all" ||
         (statusFilter === "attention"
-          ? st === "backup" || st === "fault"
-          : statusFilter === "offline"
-            ? st === "offline" || st === "none"
-            : st === statusFilter);
+          ? st === "backup" || st === "fault" || (p.open_alert_count ?? 0) > 0
+          : statusFilter === "alerts"
+            ? (p.open_alert_count ?? 0) > 0
+            : statusFilter === "offline"
+              ? st === "offline" || st === "none"
+              : st === statusFilter);
       return matchesText && matchesBrand && matchesStatus;
     });
+
+    const effectivePriority = (p: PlantRow): number => {
+      const base = getPlantStatusMeta(p).priority;
+      if (p.has_critical_alert) return -2;
+      if (base <= 1) return -1; // backup or fault
+      if ((p.open_alert_count ?? 0) > 0) return 0; // open non-critical alert
+      if (base === 3) return 1; // offline
+      if (base === 2) return 2; // normal online
+      return 3; // waiting
+    };
 
     return [...list].sort((a, b) => {
       if (sortBy === "pv") {
@@ -758,10 +621,12 @@ export function MonitoramentoModule() {
       if (sortBy === "name") {
         return a.name.localeCompare(b.name, "pt-BR");
       }
-      // Priority: backup/fault first, then online by PV descending, then offline
-      const pa = getPlantStatusMeta(a).priority;
-      const pb = getPlantStatusMeta(b).priority;
+      const pa = effectivePriority(a);
+      const pb = effectivePriority(b);
       if (pa !== pb) return pa - pb;
+      if ((b.open_alert_count ?? 0) !== (a.open_alert_count ?? 0)) {
+        return (b.open_alert_count ?? 0) - (a.open_alert_count ?? 0);
+      }
       return Number(b.pv_w ?? -1) - Number(a.pv_w ?? -1);
     });
   }, [plants, plantSearch, brandFilter, statusFilter, sortBy]);
@@ -880,7 +745,7 @@ export function MonitoramentoModule() {
     <div className="min-h-screen flex flex-col ew-bg-solar text-slate-100">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#070B14]/75 backdrop-blur-xl">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+        <div className="w-full px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <img
               src="/logos/logo-dark.png"
@@ -937,7 +802,7 @@ export function MonitoramentoModule() {
         </div>
 
         {/* Clean Tab Bar */}
-        <div className="max-w-7xl mx-auto px-6 flex gap-1 overflow-x-auto">
+        <div className="w-full px-4 sm:px-6 flex gap-1 overflow-x-auto">
           {(
             [
               ["usinas", "Usinas", kpis.total],
@@ -987,7 +852,7 @@ export function MonitoramentoModule() {
 
       {/* Toast Status Banner */}
       {statusMessage && (
-        <div className="max-w-7xl w-full mx-auto px-6 pt-4">
+        <div className="w-full px-4 sm:px-6 pt-4">
           <div className="px-4 py-2.5 rounded-xl bg-[#0F172A] border border-white/10 text-sm text-slate-200 flex justify-between items-center">
             <span>{statusMessage}</span>
             <button
@@ -1000,517 +865,62 @@ export function MonitoramentoModule() {
         </div>
       )}
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-6 space-y-6">
+      <main className="flex-1 w-full px-4 sm:px-6 py-5 space-y-5">
         {selectedPlantId ? (
-          <section className="space-y-6">
-            {/* Full-Page Plant Header */}
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="space-y-1.5">
-                <button
-                  onClick={() => setSelectedPlantId(null)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition"
-                >
-                  ← Voltar para Usinas
-                </button>
-                <div className="flex flex-wrap items-center gap-3">
-                  <h2 className="text-3xl font-extrabold tracking-tight text-white">
-                    {plantDetail?.plant.name ?? "Carregando usina..."}
-                  </h2>
-                  {plantDetail?.plant.kwp && (
-                    <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/[0.08] text-xs font-semibold text-slate-200 tabular-nums">
-                      {Number(plantDetail.plant.kwp).toFixed(1)} kWp
-                    </span>
-                  )}
-                  {plantDetail?.plant.kind && (
-                    <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/[0.08] text-xs text-slate-300">
-                      {plantDetail.plant.kind === "hybrid" ? "Híbrida" : "On-Grid"}
-                    </span>
-                  )}
-                </div>
-                {plantDetail?.plant.city && (
-                  <p className="text-sm text-slate-400">
-                    {plantDetail.plant.city}
-                  </p>
-                )}
-              </div>
-
-              {plantDetail && (() => {
-                const latest =
-                  plantDetail.readings[plantDetail.readings.length - 1];
-                const st = getPlantStatusMeta({
-                  work_mode: latest?.work_mode ?? null,
-                  grid_status: latest?.grid_status ?? null,
-                });
-                return (
-                  <div
-                    className={`rounded-2xl px-5 py-3 flex items-center gap-4 ${st.badgeClass}`}
-                  >
-                    <span className={`h-3 w-3 rounded-full ${st.dotClass}`} />
-                    <div>
-                      <div className="font-bold text-sm">{st.label}</div>
-                      <div className="text-xs opacity-80">
-                        {st.sublabel} • {formatRelativeTime(latest?.ts ?? null)}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+          loadingDetail && !plantDetail ? (
+            <div className="rounded-2xl bg-[#0F172A]/85 border border-white/[0.07] p-12 text-center text-sm text-slate-400">
+              Carregando telemetria completa e gráficos da usina...
             </div>
-
-            {loadingDetail && (
-              <div className="rounded-2xl bg-[#0F172A]/85 border border-white/[0.07] p-12 text-center text-sm text-slate-400">
-                Carregando telemetria completa da usina...
-              </div>
-            )}
-
-            {plantDetail && !loadingDetail && (() => {
-              const latest =
-                plantDetail.readings[plantDetail.readings.length - 1];
-              const todayEnergy =
-                plantDetail.dailyEnergy[plantDetail.dailyEnergy.length - 1];
-              const stationMap =
-                plantDetail.latestRaw?.station?.dataItemMap ??
-                plantDetail.latestRaw?.dataItemMap ??
-                {};
-              const rawDevices = plantDetail.latestRaw?.devices ?? [];
-              const inverters = rawDevices.filter(
-                (d) => d.devTypeId === 1 || d.devTypeId === 38
-              );
-              const batteries = rawDevices.filter((d) => d.devTypeId === 39);
-
-              const num = (v: unknown) => {
-                const n = Number(v);
-                return v !== null && v !== undefined && v !== "" && Number.isFinite(n)
-                  ? n
-                  : null;
-              };
-
-              const dayPower =
-                num(stationMap.day_power) ?? num(todayEnergy?.generated_kwh);
-              const monthPower = num(stationMap.month_power);
-              const totalPower = num(stationMap.total_power);
-              const totalIncome = num(stationMap.total_income);
-
-              return (
-                <>
-                  {/* Top Instantaneous + Accumulated KPI Strip */}
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 tabular-nums">
-                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-                      <p className="text-xs text-slate-400">Potência PV Agora</p>
-                      <p className="text-2xl font-bold text-sky-400 mt-1.5">
-                        {formatKw(latest?.pv_w)}
-                      </p>
-                    </div>
-                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-                      <p className="text-xs text-slate-400">Energia da Celesc</p>
-                      <p className="text-2xl font-bold text-white mt-1.5">
-                        {latest?.grid_voltage_v
-                          ? `${Number(latest.grid_voltage_v).toFixed(1)} V`
-                          : "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-                      <p className="text-xs text-slate-400">Bateria</p>
-                      <p className="text-2xl font-bold text-emerald-400 mt-1.5">
-                        {latest?.battery_soc
-                          ? `${Math.round(Number(latest.battery_soc))}%`
-                          : "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-                      <p className="text-xs text-slate-400">Geração Hoje</p>
-                      <p className="text-2xl font-bold text-emerald-300 mt-1.5">
-                        {dayPower !== null ? `${dayPower.toFixed(1)} kWh` : "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-                      <p className="text-xs text-slate-400">Geração no Mês</p>
-                      <p className="text-2xl font-bold text-white mt-1.5">
-                        {monthPower !== null ? `${monthPower.toFixed(1)} kWh` : "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-                      <p className="text-xs text-slate-400">Total / Economia</p>
-                      <p className="text-xl font-bold text-amber-300 mt-1.5">
-                        {totalPower !== null
-                          ? totalPower >= 1000
-                            ? `${(totalPower / 1000).toFixed(2)} MWh`
-                            : `${totalPower.toFixed(0)} kWh`
-                          : "—"}
-                      </p>
-                      {totalIncome !== null && (
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          R${" "}
-                          {totalIncome.toLocaleString("pt-BR", {
-                            maximumFractionDigits: 0,
-                          })}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Main 2-Column Content Grid */}
-                  <div className="grid lg:grid-cols-2 gap-6">
-                    {/* Left Column: Power Curve + Inverters Telemetry */}
-                    <div className="space-y-6">
-                      <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
-                        <h3 className="text-base font-semibold text-white">
-                          Curva de Potência (24h)
-                        </h3>
-                        <PowerCurveSvg readings={plantDetail.readings} />
-                      </div>
-
-                      {inverters.length > 0 && (
-                        <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-4 tabular-nums">
-                          <h3 className="text-base font-semibold text-white">
-                            Telemetria dos Inversores ({inverters.length})
-                          </h3>
-                          {inverters.map((inv, idx) => {
-                            const m = inv.kpi.dataItemMap ?? {};
-                            const activeKw = num(m.active_power);
-                            const mpptKw = num(m.mppt_power);
-                            const eff = num(m.efficiency);
-                            const temp = num(m.temperature);
-                            const freq = num(m.elec_freq);
-                            const pf = num(m.power_factor);
-                            const dayCap = num(m.day_cap);
-                            const totalCap = num(m.total_cap);
-
-                            const strings: Array<{
-                              idx: number;
-                              u: number;
-                              i: number;
-                              w: number;
-                            }> = [];
-                            for (let s = 1; s <= 16; s += 1) {
-                              const u = num(m[`pv${s}_u`]) ?? 0;
-                              const i = num(m[`pv${s}_i`]) ?? 0;
-                              if (u > 0 || i > 0) {
-                                strings.push({ idx: s, u, i, w: u * i });
-                              }
-                            }
-
-                            const phases = [
-                              { label: "Fase A", u: num(m.a_u), i: num(m.a_i) },
-                              { label: "Fase B", u: num(m.b_u), i: num(m.b_i) },
-                              { label: "Fase C", u: num(m.c_u), i: num(m.c_i) },
-                            ].filter((ph) => (ph.u ?? 0) > 0 || (ph.i ?? 0) > 0);
-
-                            return (
-                              <div
-                                key={String(inv.kpi.devId ?? idx)}
-                                className="rounded-xl bg-[#070B14]/90 border border-white/[0.06] p-4 space-y-3"
-                              >
-                                <div className="flex items-center justify-between text-sm">
-                                  <span className="font-semibold text-white">
-                                    Inversor {inv.kpi.sn ?? `#${idx + 1}`}
-                                  </span>
-                                  <span className="text-xs px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-300">
-                                    {num(m.run_state) === 1
-                                      ? "Em operação"
-                                      : "Desconectado"}
-                                  </span>
-                                </div>
-
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Potência AC
-                                    </span>
-                                    <span className="text-sky-300 font-semibold text-sm">
-                                      {activeKw !== null
-                                        ? `${activeKw.toFixed(2)} kW`
-                                        : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Potência DC
-                                    </span>
-                                    <span className="text-slate-200 font-semibold text-sm">
-                                      {mpptKw !== null
-                                        ? `${mpptKw.toFixed(2)} kW`
-                                        : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Eficiência
-                                    </span>
-                                    <span className="text-emerald-300 font-semibold text-sm">
-                                      {eff !== null ? `${eff.toFixed(1)}%` : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Temperatura
-                                    </span>
-                                    <span className="text-slate-200 font-semibold text-sm">
-                                      {temp !== null
-                                        ? `${temp.toFixed(1)} °C`
-                                        : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Frequência
-                                    </span>
-                                    <span className="text-slate-200">
-                                      {freq !== null
-                                        ? `${freq.toFixed(2)} Hz`
-                                        : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Fator Potência
-                                    </span>
-                                    <span className="text-slate-200">
-                                      {pf !== null ? pf.toFixed(3) : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Hoje (Inv.)
-                                    </span>
-                                    <span className="text-emerald-300">
-                                      {dayCap !== null
-                                        ? `${dayCap.toFixed(2)} kWh`
-                                        : "—"}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-slate-500 block">
-                                      Acumulado
-                                    </span>
-                                    <span className="text-slate-200">
-                                      {totalCap !== null
-                                        ? `${totalCap.toFixed(0)} kWh`
-                                        : "—"}
-                                    </span>
-                                  </div>
-                                </div>
-
-                                {phases.length > 0 && (
-                                  <div className="pt-2 border-t border-white/[0.06] flex flex-wrap gap-2 text-xs text-slate-300">
-                                    {phases.map((ph) => (
-                                      <span
-                                        key={ph.label}
-                                        className="bg-white/[0.05] px-2.5 py-1 rounded-lg"
-                                      >
-                                        {ph.label}: {ph.u?.toFixed(1) ?? "—"} V /{" "}
-                                        {ph.i?.toFixed(1) ?? "—"} A
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {strings.length > 0 && (
-                                  <div className="pt-2 border-t border-white/[0.06] space-y-2">
-                                    <div className="text-xs font-medium text-slate-400">
-                                      Strings MPPT Ativas ({strings.length})
-                                    </div>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                                      {strings.map((s) => (
-                                        <div
-                                          key={s.idx}
-                                          className="flex justify-between bg-white/[0.04] px-3 py-1.5 rounded-lg"
-                                        >
-                                          <span className="text-slate-400 font-medium">
-                                            PV{s.idx}
-                                          </span>
-                                          <span className="text-slate-200">
-                                            {s.u.toFixed(0)} V • {s.i.toFixed(1)} A •{" "}
-                                            <strong className="text-sky-300">
-                                              {(s.w / 1000).toFixed(2)} kW
-                                            </strong>
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Right Column: Daily Bars + Battery + Devices + Alerts */}
-                    <div className="space-y-6">
-                      <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
-                        <h3 className="text-base font-semibold text-white">
-                          Geração Diária (últimos 14 dias — kWh)
-                        </h3>
-                        {plantDetail.dailyEnergy.length === 0 ? (
-                          <p className="text-xs text-slate-500">
-                            Sem histórico diário ainda.
-                          </p>
-                        ) : (
-                          (() => {
-                            const slice = plantDetail.dailyEnergy.slice(-14);
-                            const maxKwh = Math.max(
-                              1,
-                              ...slice.map((d) => Number(d.generated_kwh ?? 0))
-                            );
-                            return (
-                              <div className="space-y-2.5 tabular-nums">
-                                {slice.map((d) => {
-                                  const val = Number(d.generated_kwh ?? 0);
-                                  const pct = Math.max(
-                                    3,
-                                    Math.round((val / maxKwh) * 100)
-                                  );
-                                  return (
-                                    <div
-                                      key={d.day}
-                                      className="flex items-center gap-3 text-xs"
-                                    >
-                                      <span className="w-12 text-slate-400">
-                                        {d.day.slice(5, 10)}
-                                      </span>
-                                      <div className="flex-1 h-3 bg-slate-800 rounded-full overflow-hidden">
-                                        <div
-                                          className="h-full bg-gradient-to-r from-emerald-500 to-teal-300 rounded-full"
-                                          style={{ width: `${pct}%` }}
-                                        />
-                                      </div>
-                                      <span className="w-16 text-right font-semibold text-slate-200">
-                                        {val.toFixed(1)} kWh
-                                      </span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            );
-                          })()
-                        )}
-                      </div>
-
-                      {batteries.length > 0 && (
-                        <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-sky-500/30 p-6 space-y-3 tabular-nums">
-                          <h3 className="text-base font-semibold text-sky-300">
-                            Bateria LUNA2000 ({batteries.length})
-                          </h3>
-                          {batteries.map((bat, idx) => {
-                            const m = bat.kpi.dataItemMap ?? {};
-                            return (
-                              <div
-                                key={String(bat.kpi.devId ?? idx)}
-                                className="grid grid-cols-3 gap-3 text-sm bg-[#070B14]/90 p-4 rounded-xl border border-white/[0.06]"
-                              >
-                                <div>
-                                  <span className="text-xs text-slate-400 block">
-                                    Carga (SOC)
-                                  </span>
-                                  <strong className="text-lg text-emerald-400">
-                                    {num(m.battery_soc) !== null
-                                      ? `${num(m.battery_soc)!.toFixed(0)}%`
-                                      : "—"}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span className="text-xs text-slate-400 block">
-                                    Potência
-                                  </span>
-                                  <strong className="text-lg text-sky-300">
-                                    {num(m.ch_discharge_power) !== null
-                                      ? `${num(m.ch_discharge_power)!.toFixed(0)} W`
-                                      : "—"}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span className="text-xs text-slate-400 block">
-                                    Barramento
-                                  </span>
-                                  <strong className="text-lg text-slate-200">
-                                    {num(m.busbar_u) !== null
-                                      ? `${num(m.busbar_u)!.toFixed(1)} V`
-                                      : "—"}
-                                  </strong>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {(plantDetail.devices?.length ?? 0) > 0 && (
-                        <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
-                          <h3 className="text-base font-semibold text-white">
-                            Equipamentos Instalados ({plantDetail.devices!.length})
-                          </h3>
-                          <div className="space-y-2 text-xs">
-                            {plantDetail.devices!.map((dev) => (
-                              <div
-                                key={dev.id}
-                                className="flex items-center justify-between bg-[#070B14]/90 border border-white/[0.05] px-4 py-2.5 rounded-xl"
-                              >
-                                <div>
-                                  <span className="font-semibold text-slate-200 text-sm">
-                                    {dev.model ?? "Equipamento"}
-                                  </span>
-                                  <span className="ml-2 text-[10px] uppercase px-2 py-0.5 rounded bg-white/[0.06] text-slate-400">
-                                    {dev.kind}
-                                  </span>
-                                </div>
-                                <span className="font-mono text-slate-400">
-                                  {dev.serial ?? dev.provider_device_id}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6 space-y-3">
-                        <h3 className="text-base font-semibold text-white">
-                          Alertas da Usina ({plantDetail.alerts.length})
-                        </h3>
-                        {plantDetail.alerts.length === 0 ? (
-                          <p className="text-xs text-slate-500">
-                            Nenhum alerta registrado para esta usina.
-                          </p>
-                        ) : (
-                          plantDetail.alerts.map((a) => (
-                            <div
-                              key={a.id}
-                              className="p-3.5 rounded-xl bg-[#070B14]/90 border border-white/[0.06] text-xs flex justify-between items-center"
-                            >
-                              <span className="font-semibold text-slate-200">
-                                {ALERT_LABELS[a.type] ?? a.type} ({a.severity})
-                              </span>
-                              <span className="text-slate-400">{a.status}</span>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </>
-              );
-            })()}
-          </section>
+          ) : plantDetail ? (
+            <PlantDetailView
+              detail={plantDetail}
+              token={token}
+              range={detailRange}
+              onRangeChange={(r) => setDetailRange(r)}
+              onBack={() => setSelectedPlantId(null)}
+              onReload={async () => {
+                await Promise.all([loadPlantDetail(), loadAll(token)]);
+              }}
+            />
+          ) : (
+            <div className="rounded-2xl bg-[#0F172A]/85 border border-white/[0.07] p-12 text-center space-y-3">
+              <p className="text-sm text-slate-300">
+                Não foi possível carregar os dados desta usina.
+              </p>
+              <button
+                onClick={() => setSelectedPlantId(null)}
+                className="px-4 py-2 rounded-xl bg-white/[0.08] text-xs text-white"
+              >
+                Voltar para Usinas
+              </button>
+            </div>
+          )
         ) : (
           <>
         {tab === "usinas" && (
           <section className="space-y-6">
-            {/* Attention Banner (only shown when there are plants in backup or fault) */}
-            {(kpis.backup > 0 || kpis.fault > 0) && (
+            {/* Attention Banner (only shown when there are plants in backup, fault, or with active alerts) */}
+            {(kpis.backup > 0 || kpis.fault > 0 || kpis.plantsWithAlerts > 0) && (
               <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <span className="h-3 w-3 rounded-full bg-amber-400 animate-pulse" />
                   <div>
                     <p className="text-sm font-semibold text-amber-200">
                       Atenção imediata:{" "}
-                      {kpis.backup > 0 &&
-                        `${kpis.backup} usina(s) na bateria (sem energia da Celesc)`}
-                      {kpis.backup > 0 && kpis.fault > 0 && " • "}
-                      {kpis.fault > 0 && `${kpis.fault} com falha`}
+                      {[
+                        kpis.backup > 0
+                          ? `${kpis.backup} usina(s) na bateria (sem energia da Celesc)`
+                          : null,
+                        kpis.fault > 0 ? `${kpis.fault} com falha` : null,
+                        kpis.plantsWithAlerts > 0
+                          ? `${kpis.plantsWithAlerts} com alerta(s) ativo(s)`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" • ")}
                     </p>
                     <p className="text-xs text-amber-200/70">
-                      Clique para filtrar imediatamente as usinas que precisam de atenção.
+                      Usinas com problema já aparecem no topo. Clique para filtrar apenas as que precisam de atenção.
                     </p>
                   </div>
                 </div>
@@ -1650,6 +1060,7 @@ export function MonitoramentoModule() {
                 {(
                   [
                     ["all", "Todas", kpis.total],
+                    ["alerts", "Com alertas", kpis.plantsWithAlerts],
                     ["normal", "Online", kpis.online],
                     ["backup", "Na bateria", kpis.backup],
                     ["offline", "Sem sinal", kpis.offline],
@@ -1666,14 +1077,20 @@ export function MonitoramentoModule() {
                     }`}
                   >
                     <span>{label}</span>
-                    <span className="text-[11px] tabular-nums opacity-70">
+                    <span
+                      className={`text-[11px] tabular-nums ${
+                        key === "alerts" && count > 0
+                          ? "text-rose-300 font-semibold"
+                          : "opacity-70"
+                      }`}
+                    >
                       {count}
                     </span>
                   </button>
                 ))}
               </div>
 
-              {/* Search + Brand + Sort */}
+              {/* Search + Brand + Sort + View Toggle */}
               <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[260px]">
                 <input
                   placeholder="Buscar usina ou cidade..."
@@ -1687,64 +1104,83 @@ export function MonitoramentoModule() {
                   className="rounded-xl bg-[#0F172A] border border-white/[0.08] px-3 py-2 text-xs text-slate-200"
                 >
                   <option value="all">Todas as marcas</option>
-                  <option value="huawei">Huawei</option>
-                  <option value="foxess">Fox ESS</option>
                   <option value="fronius">Fronius Solar.web</option>
+                  <option value="foxess">Fox ESS</option>
+                  <option value="huawei">Huawei</option>
                 </select>
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortKey)}
                   className="rounded-xl bg-[#0F172A] border border-white/[0.08] px-3 py-2 text-xs text-slate-200"
                 >
-                  <option value="priority">Ordenar: Prioridade</option>
+                  <option value="priority">Ordenar: Problemas no topo</option>
                   <option value="pv">Maior potência agora</option>
                   <option value="today">Maior geração hoje</option>
                   <option value="name">Nome (A–Z)</option>
                 </select>
+                <div className="inline-flex rounded-xl bg-[#0F172A] border border-white/[0.08] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("grid")}
+                    className={`px-2.5 py-1.5 rounded-lg font-medium transition ${
+                      viewMode === "grid"
+                        ? "bg-white/[0.12] text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Grade
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("table")}
+                    className={`px-2.5 py-1.5 rounded-lg font-medium transition ${
+                      viewMode === "table"
+                        ? "bg-white/[0.12] text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Tabela
+                  </button>
+                </div>
               </div>
             </div>
 
-            {/* Clean Plants Table */}
-            <div className="overflow-x-auto rounded-2xl border border-white/[0.07] bg-[#0F172A]">
-              <table className="w-full text-sm text-left">
-                <thead className="border-b border-white/[0.07] text-[11px] uppercase tracking-wider text-slate-400">
-                  <tr>
-                    <th className="py-3.5 px-4 font-semibold">Usina</th>
-                    <th className="py-3.5 px-4 font-semibold">Status</th>
-                    <th className="py-3.5 px-4 font-semibold">Potência PV</th>
-                    <th className="py-3.5 px-4 font-semibold">Hoje (kWh)</th>
-                    <th className="py-3.5 px-4 font-semibold">Rede / Bateria</th>
-                    <th className="py-3.5 px-4 font-semibold text-right">
-                      Leitura
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.05]">
-                  {filteredPlants.map((p) => {
-                    const st = getPlantStatusMeta(p);
-                    const pvNum = Number(p.pv_w ?? 0);
-                    const pvPct =
-                      pvNum > 0
-                        ? Math.max(4, Math.round((pvNum / kpis.maxPvW) * 100))
-                        : 0;
+            {viewMode === "grid" ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3.5">
+                {filteredPlants.map((p) => {
+                  const st = getPlantStatusMeta(p);
+                  const pvNum = Number(p.pv_w ?? 0);
+                  const pvPct =
+                    pvNum > 0
+                      ? Math.max(4, Math.round((pvNum / kpis.maxPvW) * 100))
+                      : 0;
+                  const openAlertsCount = p.open_alert_count ?? 0;
+                  const hasIssue =
+                    openAlertsCount > 0 ||
+                    st.key === "backup" ||
+                    st.key === "fault";
 
-                    return (
-                      <tr
-                        key={p.id}
-                        onClick={() => setSelectedPlantId(p.id)}
-                        className="hover:bg-white/[0.03] cursor-pointer transition group"
-                      >
-                        <td className="py-3.5 px-4">
-                          <div className="font-semibold text-slate-100 group-hover:text-white">
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPlantId(p.id)}
+                      className={`text-left rounded-2xl p-4 transition flex flex-col justify-between gap-3 border ${
+                        p.has_critical_alert || st.key === "fault"
+                          ? "bg-rose-950/35 border-rose-500/40 hover:border-rose-400/70"
+                          : hasIssue
+                            ? "bg-amber-950/25 border-amber-500/35 hover:border-amber-400/60"
+                            : "bg-[#0F172A]/90 border-white/[0.07] hover:border-emerald-400/40 hover:bg-[#131D35]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-white truncate">
                             {p.name}
                           </div>
-                          <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                          <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5 truncate">
                             <span className="capitalize">
                               {p.provider ?? "—"}
-                            </span>
-                            <span>•</span>
-                            <span>
-                              {p.kind === "hybrid" ? "Híbrida" : "On-Grid"}
                             </span>
                             {p.kwp && (
                               <>
@@ -1757,88 +1193,246 @@ export function MonitoramentoModule() {
                             {p.city && (
                               <>
                                 <span>•</span>
-                                <span>{p.city}</span>
+                                <span className="truncate">{p.city}</span>
                               </>
                             )}
                           </div>
-                        </td>
-
-                        <td className="py-3.5 px-4">
+                        </div>
+                        <span
+                          className={`shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ${st.badgeClass}`}
+                        >
                           <span
-                            className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium ${st.badgeClass}`}
-                          >
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${st.dotClass}`}
-                            />
-                            {st.label}
+                            className={`h-1.5 w-1.5 rounded-full ${st.dotClass}`}
+                          />
+                          {st.label}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 tabular-nums">
+                        <div className="rounded-xl bg-[#070B14]/70 px-3 py-2">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
+                            Potência
                           </span>
-                        </td>
-
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-3">
-                            <span
-                              className={`font-semibold tabular-nums w-20 ${
-                                pvNum > 0 ? "text-sky-300" : "text-slate-500"
-                              }`}
-                            >
-                              {formatKw(p.pv_w)}
-                            </span>
-                            <div className="hidden sm:block w-24 h-1.5 rounded-full bg-slate-800/90 overflow-hidden">
-                              <div
-                                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400"
-                                style={{ width: `${pvPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        </td>
-
-                        <td className="py-3.5 px-4 tabular-nums">
-                          <div className="font-medium text-emerald-300">
+                          <span
+                            className={`text-base font-bold ${
+                              pvNum > 0 ? "text-sky-300" : "text-slate-500"
+                            }`}
+                          >
+                            {formatKw(p.pv_w)}
+                          </span>
+                        </div>
+                        <div className="rounded-xl bg-[#070B14]/70 px-3 py-2">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
+                            Hoje
+                          </span>
+                          <span className="text-base font-bold text-emerald-300">
                             {p.today_kwh
                               ? `${Number(p.today_kwh).toFixed(1)} kWh`
                               : "—"}
-                          </div>
-                          {p.month_kwh && (
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              Mês: {Number(p.month_kwh).toFixed(0)} kWh
-                            </div>
-                          )}
-                        </td>
+                          </span>
+                        </div>
+                      </div>
 
-                        <td className="py-3.5 px-4 tabular-nums text-xs text-slate-300">
-                          <div className="flex items-center gap-3">
-                            <span>
-                              {p.grid_voltage_v
-                                ? `${Number(p.grid_voltage_v).toFixed(0)} V`
-                                : "—"}
-                            </span>
+                      <div className="space-y-2">
+                        <div className="h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400"
+                            style={{ width: `${pvPct}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                          <div className="flex items-center gap-1.5">
+                            {openAlertsCount > 0 ? (
+                              <span
+                                className={`px-2 py-0.5 rounded-md font-semibold ${
+                                  p.has_critical_alert
+                                    ? "bg-rose-500/20 text-rose-300"
+                                    : "bg-amber-500/20 text-amber-300"
+                                }`}
+                              >
+                                {openAlertsCount}{" "}
+                                {openAlertsCount === 1 ? "alerta" : "alertas"}
+                              </span>
+                            ) : (
+                              <span>
+                                {p.device_count
+                                  ? `${p.device_count} equip.`
+                                  : "Sem alertas"}
+                              </span>
+                            )}
                             {p.battery_soc && (
-                              <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-300 font-medium">
+                              <span className="text-sky-300">
                                 🔋 {Math.round(Number(p.battery_soc))}%
                               </span>
                             )}
                           </div>
-                        </td>
+                          <span>{formatRelativeTime(p.last_ts)}</span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+                {filteredPlants.length === 0 && (
+                  <div className="col-span-full rounded-2xl border border-white/[0.07] bg-[#0F172A] py-10 text-center text-sm text-slate-500">
+                    Nenhuma usina encontrada com os filtros selecionados.
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* Dense Plants Table */
+              <div className="overflow-x-auto rounded-2xl border border-white/[0.07] bg-[#0F172A]">
+                <table className="w-full text-sm text-left">
+                  <thead className="border-b border-white/[0.07] text-[11px] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">Usina</th>
+                      <th className="py-3 px-4 font-semibold">Status</th>
+                      <th className="py-3 px-4 font-semibold">Alertas</th>
+                      <th className="py-3 px-4 font-semibold">Potência PV</th>
+                      <th className="py-3 px-4 font-semibold">Hoje (kWh)</th>
+                      <th className="py-3 px-4 font-semibold">Rede / Bateria</th>
+                      <th className="py-3 px-4 font-semibold text-right">
+                        Leitura
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05]">
+                    {filteredPlants.map((p) => {
+                      const st = getPlantStatusMeta(p);
+                      const pvNum = Number(p.pv_w ?? 0);
+                      const pvPct =
+                        pvNum > 0
+                          ? Math.max(4, Math.round((pvNum / kpis.maxPvW) * 100))
+                          : 0;
+                      const openAlertsCount = p.open_alert_count ?? 0;
 
-                        <td className="py-3.5 px-4 text-right text-xs text-slate-500 tabular-nums">
-                          {formatRelativeTime(p.last_ts)}
+                      return (
+                        <tr
+                          key={p.id}
+                          onClick={() => setSelectedPlantId(p.id)}
+                          className="hover:bg-white/[0.03] cursor-pointer transition group"
+                        >
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-100 group-hover:text-white">
+                              {p.name}
+                            </div>
+                            <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                              <span className="capitalize">
+                                {p.provider ?? "—"}
+                              </span>
+                              <span>•</span>
+                              <span>
+                                {p.kind === "hybrid" ? "Híbrida" : "On-Grid"}
+                              </span>
+                              {p.kwp && (
+                                <>
+                                  <span>•</span>
+                                  <span className="tabular-nums">
+                                    {Number(p.kwp).toFixed(1)} kWp
+                                  </span>
+                                </>
+                              )}
+                              {p.city && (
+                                <>
+                                  <span>•</span>
+                                  <span>{p.city}</span>
+                                </>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium ${st.badgeClass}`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${st.dotClass}`}
+                              />
+                              {st.label}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-4">
+                            {openAlertsCount > 0 ? (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums ${
+                                  p.has_critical_alert
+                                    ? "bg-rose-500/20 text-rose-300"
+                                    : "bg-amber-500/20 text-amber-300"
+                                }`}
+                              >
+                                {openAlertsCount} ativo(s)
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-600">—</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-3">
+                              <span
+                                className={`font-semibold tabular-nums w-20 ${
+                                  pvNum > 0 ? "text-sky-300" : "text-slate-500"
+                                }`}
+                              >
+                                {formatKw(p.pv_w)}
+                              </span>
+                              <div className="hidden sm:block w-24 h-1.5 rounded-full bg-slate-800/90 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400"
+                                  style={{ width: `${pvPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 tabular-nums">
+                            <div className="font-medium text-emerald-300">
+                              {p.today_kwh
+                                ? `${Number(p.today_kwh).toFixed(1)} kWh`
+                                : "—"}
+                            </div>
+                            {p.month_kwh && (
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Mês: {Number(p.month_kwh).toFixed(0)} kWh
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4 tabular-nums text-xs text-slate-300">
+                            <div className="flex items-center gap-3">
+                              <span>
+                                {p.grid_voltage_v
+                                  ? `${Number(p.grid_voltage_v).toFixed(0)} V`
+                                  : "—"}
+                              </span>
+                              {p.battery_soc && (
+                                <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-300 font-medium">
+                                  🔋 {Math.round(Number(p.battery_soc))}%
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 text-right text-xs text-slate-500 tabular-nums">
+                            {formatRelativeTime(p.last_ts)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredPlants.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={7}
+                          className="py-10 text-center text-sm text-slate-500"
+                        >
+                          Nenhuma usina encontrada com os filtros selecionados.
                         </td>
                       </tr>
-                    );
-                  })}
-                  {filteredPlants.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={6}
-                        className="py-10 text-center text-sm text-slate-500"
-                      >
-                        Nenhuma usina encontrada com os filtros selecionados.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
         )}
 
@@ -2242,146 +1836,16 @@ export function MonitoramentoModule() {
         )}
 
         {tab === "clientes" && (
-          <section className="grid lg:grid-cols-3 gap-6">
-            <form
-              onSubmit={handleCreateCustomer}
-              className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-6 space-y-3.5"
-            >
-              <h2 className="text-base font-semibold text-white">
-                Novo Cliente do App
-              </h2>
-              <label className="block text-xs">
-                <span className="text-slate-300 font-medium">Nome completo</span>
-                <input
-                  required
-                  value={newCustName}
-                  onChange={(e) => setNewCustName(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-300 font-medium">E-mail</span>
-                <input
-                  type="email"
-                  required
-                  value={newCustEmail}
-                  onChange={(e) => setNewCustEmail(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-300 font-medium">
-                  Senha inicial (mín. 8)
-                </span>
-                <input
-                  type="password"
-                  minLength={8}
-                  required
-                  value={newCustPassword}
-                  onChange={(e) => setNewCustPassword(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-300 font-medium">
-                  Usina inicial (opcional)
-                </span>
-                <select
-                  value={newCustPlantId}
-                  onChange={(e) => setNewCustPlantId(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
-                >
-                  <option value="">Vincular depois...</option>
-                  {plants.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="submit"
-                className="w-full px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition"
-              >
-                Criar acesso
-              </button>
-            </form>
-
-            <form
-              onSubmit={handleLinkCustomer}
-              className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-6 space-y-4"
-            >
-              <h2 className="text-base font-semibold text-white">
-                Vincular Usina a Cliente
-              </h2>
-              <label className="block text-xs">
-                <span className="text-slate-300 font-medium">Cliente</span>
-                <select
-                  required
-                  value={linkUserId}
-                  onChange={(e) => setLinkUserId(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
-                >
-                  <option value="">Selecione...</option>
-                  {customers.map((c) => (
-                    <option key={c.user_id} value={c.user_id}>
-                      {c.name ?? c.email} ({c.email})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-300 font-medium">Usina</span>
-                <select
-                  required
-                  value={linkPlantId}
-                  onChange={(e) => setLinkPlantId(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
-                >
-                  <option value="">Selecione...</option>
-                  {plants.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="submit"
-                className="w-full px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition"
-              >
-                Vincular usina
-              </button>
-            </form>
-
-            <div className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-6 space-y-3">
-              <h2 className="text-base font-semibold text-white">
-                Clientes Cadastrados ({customers.length})
-              </h2>
-              {customers.map((c) => (
-                <div
-                  key={c.user_id}
-                  className="p-3.5 rounded-xl bg-[#070B14] border border-white/[0.06] text-sm"
-                >
-                  <div className="font-semibold text-white">
-                    {c.name ?? c.email}
-                  </div>
-                  <div className="text-xs text-slate-400">{c.email}</div>
-                  <div className="text-xs text-emerald-300 mt-1.5">
-                    Usinas:{" "}
-                    {c.plants.length > 0
-                      ? c.plants.map((p) => p.plant_name).join(", ")
-                      : "nenhuma vinculada"}
-                  </div>
-                </div>
-              ))}
-              {customers.length === 0 && (
-                <p className="text-sm text-slate-500">
-                  Nenhum cliente cadastrado ainda.
-                </p>
-              )}
-            </div>
-          </section>
+          <CustomersPanel
+            token={token}
+            tenantId={tenantId}
+            customers={customers}
+            plants={plants}
+            onReload={async () => {
+              await loadAll(token);
+            }}
+            onStatus={(msg) => setStatusMessage(msg)}
+          />
         )}
 
         {tab === "saude" && (
@@ -2443,21 +1907,20 @@ export function MonitoramentoModule() {
         )}
 
         {tab === "parametros" && (
-          <section className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-6">
-            <h2 className="text-base font-semibold text-white mb-3">
-              Parâmetros das Regras de Alerta
-            </h2>
-            <pre className="text-xs bg-[#070B14] border border-white/[0.06] p-4 rounded-xl overflow-x-auto text-emerald-300 tabular-nums">
-              {JSON.stringify(alertParams, null, 2)}
-            </pre>
-          </section>
+          <ParamsPanel
+            token={token}
+            tenantId={tenantId}
+            initialParams={alertParams}
+            onSaved={(next) => setAlertParams(next)}
+            onStatus={(msg) => setStatusMessage(msg)}
+          />
         )}
           </>
         )}
       </main>
 
-      <footer className="border-t border-white/[0.06] px-6 py-4 text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto flex flex-wrap justify-between gap-2">
+      <footer className="border-t border-white/[0.06] px-4 sm:px-6 py-4 text-xs text-slate-500">
+        <div className="w-full flex flex-wrap justify-between gap-2">
           <span>
             Desenvolvido e distribuído por{" "}
             <a

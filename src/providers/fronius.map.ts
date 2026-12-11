@@ -1,7 +1,9 @@
 import type {
   DeviceKind,
   GridStatus,
+  MpptReading,
   NormalizedDailyEnergy,
+  NormalizedInverterReading,
   NormalizedReading,
   PlantRef,
   WorkMode,
@@ -242,5 +244,98 @@ export function mapFroniusAggrToDailyEnergy(
     exportedKwh: channelToKwh(pick("EnergyFeedIn", "EnergyToGrid")),
     importedKwh: channelToKwh(pick("EnergyPurchased", "EnergyFromGrid")),
     raw: aggr,
+  };
+}
+
+export interface FroniusHistDataPoint {
+  logDateTime: string;
+  logDuration?: number;
+  channels?: FroniusChannel[];
+}
+
+export interface FroniusHistDataResponse {
+  pvSystemId?: string;
+  deviceId?: string;
+  data?: FroniusHistDataPoint[];
+}
+
+/**
+ * Maps a Fronius SWQAPI `/devices/{deviceId}/histdata` point into a unified NormalizedInverterReading.
+ * Confirmed against live Fronius Symo 12.5-3-M payloads:
+ * - CurrentDC1..N (A), VoltageDC1..N (V) -> MPPT/string readings
+ * - EnergyExported (Wh) over logDuration (s) or ApparentPower (VA) -> acPowerW
+ * - VoltageA / VoltageB / VoltageC (V) -> gridVoltageV
+ * - Temperature / TemperaturePowerstage (°C) -> temperatureC
+ */
+export function mapFroniusHistPointToInverterReading(
+  pvSystemId: string,
+  deviceId: string,
+  point: FroniusHistDataPoint
+): NormalizedInverterReading {
+  const byName = new Map<string, FroniusChannel>();
+  const mpptIndices = new Set<number>();
+
+  for (const ch of point.channels ?? []) {
+    byName.set(ch.channelName, ch);
+    const m = /^(?:CurrentDC|VoltageDC)(\d+)$/.exec(ch.channelName);
+    if (m) mpptIndices.add(Number(m[1]));
+  }
+
+  const mppts: MpptReading[] = Array.from(mpptIndices)
+    .sort((a, b) => a - b)
+    .map((idx) => {
+      const voltageV = toFiniteNumber(byName.get(`VoltageDC${idx}`)?.value);
+      const currentA = toFiniteNumber(byName.get(`CurrentDC${idx}`)?.value);
+      const powerW =
+        voltageV !== null && currentA !== null
+          ? Number((voltageV * currentA).toFixed(1))
+          : null;
+      return { index: idx, voltageV, currentA, powerW };
+    });
+
+  const dcSum = mppts.reduce((acc, m) => acc + (m.powerW ?? 0), 0);
+  const dcPowerW = mppts.some((m) => m.powerW !== null)
+    ? Number(dcSum.toFixed(1))
+    : null;
+
+  const durationSec = point.logDuration && point.logDuration > 0 ? point.logDuration : 300;
+  const energyWh = toFiniteNumber(byName.get("EnergyExported")?.value);
+  const apparentVa = toFiniteNumber(byName.get("ApparentPower")?.value);
+  const pf = toFiniteNumber(byName.get("PowerFactor")?.value);
+  const acPowerW =
+    energyWh !== null
+      ? Number(((energyWh * 3600) / durationSec).toFixed(1))
+      : apparentVa !== null
+        ? Number((apparentVa * (pf ?? 1)).toFixed(1))
+        : null;
+
+  const efficiencyPct =
+    acPowerW !== null && dcPowerW !== null && dcPowerW > 50
+      ? Number(Math.min(100, Math.max(0, (acPowerW / dcPowerW) * 100)).toFixed(2))
+      : null;
+
+  const gridVoltageV =
+    toFiniteNumber(byName.get("VoltageA")?.value) ??
+    toFiniteNumber(byName.get("VoltageB")?.value) ??
+    toFiniteNumber(byName.get("VoltageC")?.value);
+
+  const temperatureC =
+    toFiniteNumber(byName.get("TemperaturePowerstage")?.value) ??
+    toFiniteNumber(byName.get("Temperature")?.value);
+
+  const parsedTs = new Date(point.logDateTime);
+  const ts = Number.isNaN(parsedTs.getTime()) ? new Date() : parsedTs;
+
+  return {
+    providerPlantId: pvSystemId,
+    providerDeviceId: deviceId,
+    ts,
+    acPowerW,
+    dcPowerW,
+    temperatureC,
+    efficiencyPct,
+    gridVoltageV,
+    mppts,
+    raw: point,
   };
 }

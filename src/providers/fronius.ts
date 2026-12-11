@@ -1,6 +1,7 @@
 import type { FetchLike, ProviderAdapter } from "../domain/adapter.js";
 import type {
   NormalizedDailyEnergy,
+  NormalizedInverterReading,
   NormalizedReading,
   PlantRef,
 } from "../domain/types.js";
@@ -9,10 +10,12 @@ import {
   mapFroniusAggrToDailyEnergy,
   mapFroniusDevice,
   mapFroniusFlowToReading,
+  mapFroniusHistPointToInverterReading,
   mapFroniusPvSystemToPlantRef,
   type FroniusAggrDataResponse,
   type FroniusDeviceRaw,
   type FroniusFlowDataResponse,
+  type FroniusHistDataResponse,
   type FroniusMappedDevice,
   type FroniusPvSystemRaw,
 } from "./fronius.map.js";
@@ -269,6 +272,43 @@ export class FroniusAdapter implements ProviderAdapter {
         `/pvsystems/${encodeURIComponent(p.providerPlantId)}/flowdata`
       );
       out.push(mapFroniusFlowToReading(p.providerPlantId, flow, this.now()));
+    }
+    return out;
+  }
+
+  async fetchInverterReadings(
+    inverters: Array<{ providerPlantId: string; providerDeviceId: string }>,
+    windowMinutes = 30
+  ): Promise<NormalizedInverterReading[]> {
+    const out: NormalizedInverterReading[] = [];
+    const now = this.now();
+    const fmt = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const from = fmt(new Date(now.getTime() - windowMinutes * 60_000));
+    const to = fmt(now);
+
+    for (const inv of inverters) {
+      try {
+        const hist = await this.getPath<FroniusHistDataResponse>(
+          `/pvsystems/${encodeURIComponent(
+            inv.providerPlantId
+          )}/devices/${encodeURIComponent(
+            inv.providerDeviceId
+          )}/histdata?from=${encodeURIComponent(from)}&to=${encodeURIComponent(
+            to
+          )}`
+        );
+        for (const pt of hist.data ?? []) {
+          out.push(
+            mapFroniusHistPointToInverterReading(
+              inv.providerPlantId,
+              inv.providerDeviceId,
+              pt
+            )
+          );
+        }
+      } catch {
+        // One offline inverter never stops the batch
+      }
     }
     return out;
   }

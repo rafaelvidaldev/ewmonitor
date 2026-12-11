@@ -81,6 +81,25 @@ export function formatAlertMessage(
           body: `${count} usinas em ${cityLabel} ficaram sem energia da Celesc ou offline nos últimos ${win} min.`,
         };
       }
+      case "string_loss": {
+        const mppt = action.data.mpptIndex ?? "?";
+        const inv = action.data.deviceLabel ?? "inversor";
+        return {
+          title: `Perda de string/MPPT ${mppt}`,
+          body: `${plantLabel} (${inv}): entrada MPPT ${mppt} ficou sem corrente em horário de sol.`,
+        };
+      }
+      case "string_deviation": {
+        const mppt = action.data.mpptIndex ?? "?";
+        const devPct =
+          typeof action.data.deviationPct === "number"
+            ? `${Math.round(action.data.deviationPct)}%`
+            : "";
+        return {
+          title: `Desvio na entrada MPPT ${mppt}`,
+          body: `${plantLabel}: entrada MPPT ${mppt} está ${devPct} abaixo do esperado.`,
+        };
+      }
     }
   }
 
@@ -115,6 +134,12 @@ export function formatAlertMessage(
       return {
         title: `Queda regional normalizada (${cityLabel})`,
         body: `As usinas de ${cityLabel} voltaram ao normal.`,
+      };
+    case "string_loss":
+    case "string_deviation":
+      return {
+        title: "Entrada MPPT normalizada",
+        body: `${plantLabel}: a entrada MPPT ${action.data.mpptIndex ?? ""} voltou ao normal.`,
       };
   }
 }

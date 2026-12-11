@@ -170,6 +170,61 @@ describe("FroniusAdapter (Solar.web Query API)", () => {
     expect(jwtCalls).toBe(2);
     expect(pvCalls).toBe(2);
   });
+
+  it("maps Fronius SWQAPI histdata channels to per-inverter MPPT readings", async () => {
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/devices/dev-inv-1/histdata")) {
+        return jsonResponse({
+          pvSystemId: "pv-uuid-1",
+          deviceId: "dev-inv-1",
+          data: [
+            {
+              logDateTime: "2026-12-10T15:00:00Z",
+              logDuration: 300,
+              channels: [
+                { channelName: "VoltageDC1", unit: "V", value: 580.2 },
+                { channelName: "CurrentDC1", unit: "A", value: 6.5 },
+                { channelName: "VoltageDC2", unit: "V", value: 575.0 },
+                { channelName: "CurrentDC2", unit: "A", value: 6.4 },
+                { channelName: "EnergyExported", unit: "Wh", value: 600 },
+                { channelName: "VoltageA", unit: "V", value: 224.5 },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse({ message: "not found" }, 404);
+    });
+
+    const adapter = new FroniusAdapter({
+      credentials: {
+        accessKeyId: "FKIA-1",
+        accessKeyValue: "VAL-1",
+      },
+      fetch: mockFetch,
+      minIntervalMs: 0,
+      sleep: async () => {},
+    });
+
+    const readings = await adapter.fetchInverterReadings([
+      { providerPlantId: "pv-uuid-1", providerDeviceId: "dev-inv-1" },
+    ]);
+    expect(readings).toHaveLength(1);
+    expect(readings[0].acPowerW).toBeCloseTo(7200, 0);
+    expect(readings[0].gridVoltageV).toBeCloseTo(224.5, 1);
+    expect(readings[0].mppts).toHaveLength(2);
+    expect(readings[0].mppts[0]).toMatchObject({
+      index: 1,
+      voltageV: 580.2,
+      currentA: 6.5,
+    });
+    expect(readings[0].mppts[1]).toMatchObject({
+      index: 2,
+      voltageV: 575,
+      currentA: 6.4,
+    });
+  });
 });
 
 describe("Fronius mapper — real fixtures (fixtures/fronius/*.json)", () => {

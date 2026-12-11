@@ -14,7 +14,9 @@ export type AlertType =
   | "no_communication"
   | "inverter_fault"
   | "zero_generation"
-  | "regional_outage";
+  | "regional_outage"
+  | "string_loss"
+  | "string_deviation";
 
 export type AlertSeverity = "info" | "media" | "alta";
 
@@ -56,6 +58,26 @@ export interface NormalizedReading {
   gridVoltageV: number | null;
   gridStatus: GridStatus;
   workMode: WorkMode;
+  raw: unknown;
+}
+
+export interface MpptReading {
+  index: number;
+  voltageV: number | null;
+  currentA: number | null;
+  powerW: number | null;
+}
+
+export interface NormalizedInverterReading {
+  providerPlantId: string;
+  providerDeviceId: string;
+  ts: Date;
+  acPowerW: number | null;
+  dcPowerW: number | null;
+  temperatureC: number | null;
+  efficiencyPct: number | null;
+  gridVoltageV: number | null;
+  mppts: MpptReading[];
   raw: unknown;
 }
 

@@ -9,3 +9,6 @@ dist/
 apps/*/node_modules/
 apps/*/dist/
 apps/*/.expo/
+
+.vercel
+.env*

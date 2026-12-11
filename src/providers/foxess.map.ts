@@ -1,6 +1,9 @@
 import type {
+  DeviceKind,
   GridStatus,
+  MpptReading,
   NormalizedDailyEnergy,
+  NormalizedInverterReading,
   NormalizedReading,
   PlantRef,
   WorkMode,
@@ -185,5 +188,82 @@ export function mapFoxEssReportToDailyEnergy(
     exportedKwh: sumVariable("feedin"),
     importedKwh: sumVariable("gridConsumption"),
     raw: items,
+  };
+}
+
+export interface FoxEssMappedDevice {
+  providerPlantId: string;
+  providerDeviceId: string;
+  kind: DeviceKind;
+  model: string | null;
+  serial: string | null;
+}
+
+export function mapFoxEssDevice(raw: FoxEssDeviceRaw): FoxEssMappedDevice {
+  return {
+    providerPlantId: raw.deviceSN,
+    providerDeviceId: raw.deviceSN,
+    kind: "inverter",
+    model: raw.deviceType ?? "Fox ESS Inverter",
+    serial: raw.deviceSN,
+  };
+}
+
+/**
+ * Maps FoxCloud `/op/v0/device/real/query` into the unified NormalizedInverterReading model
+ * (including PV1..PV8 MPPT voltage/current/power, AC power, temperature, and grid voltage)
+ * so Fox ESS enters the exact same deterministic string diagnostics engine as Fronius.
+ */
+export function mapFoxEssRealQueryToInverterReading(
+  sn: string,
+  result: FoxEssRealQueryResult,
+  now: Date = new Date()
+): NormalizedInverterReading {
+  const byVar = new Map<string, FoxEssRealDataItem>();
+  for (const item of result.datas ?? []) {
+    byVar.set(item.variable, item);
+  }
+
+  const mppts: MpptReading[] = [];
+  for (let i = 1; i <= 8; i += 1) {
+    const v = toFiniteNumber(byVar.get(`pv${i}Volt`)?.value);
+    const a = toFiniteNumber(byVar.get(`pv${i}Current`)?.value);
+    const pItem = byVar.get(`pv${i}Power`);
+    const pW =
+      toWatts(pItem) ??
+      (v !== null && a !== null ? Number((v * a).toFixed(1)) : null);
+    if (v !== null || a !== null || pW !== null) {
+      mppts.push({ index: i, voltageV: v, currentA: a, powerW: pW });
+    }
+  }
+
+  const dcSum = mppts.reduce((acc, m) => acc + (m.powerW ?? 0), 0);
+  const dcPowerW =
+    mppts.length > 0 ? Number(dcSum.toFixed(1)) : toWatts(byVar.get("pvPower"));
+  const acPowerW =
+    toWatts(byVar.get("generationPower")) ?? toWatts(byVar.get("pvPower"));
+  const temperatureC =
+    toFiniteNumber(byVar.get("invTemperation")?.value) ??
+    toFiniteNumber(byVar.get("ambientTemperation")?.value);
+  const gridVoltageV = toFiniteNumber(byVar.get("RVolt")?.value);
+  const efficiencyPct =
+    acPowerW !== null && dcPowerW !== null && dcPowerW > 50
+      ? Number(Math.min(100, Math.max(0, (acPowerW / dcPowerW) * 100)).toFixed(2))
+      : null;
+
+  const ts = result.time ? new Date(result.time) : now;
+  const validTs = Number.isNaN(ts.getTime()) ? now : ts;
+
+  return {
+    providerPlantId: sn,
+    providerDeviceId: sn,
+    ts: validTs,
+    acPowerW,
+    dcPowerW,
+    temperatureC,
+    efficiencyPct,
+    gridVoltageV,
+    mppts,
+    raw: result,
   };
 }

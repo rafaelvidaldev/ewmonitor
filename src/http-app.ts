@@ -7,7 +7,11 @@ import {
   authJwksUrl,
   verifyBearerToken,
 } from "./auth.js";
-import { DEFAULT_ALERT_PARAMS } from "./domain/alerts/params.js";
+import {
+  DEFAULT_ALERT_PARAMS,
+  mergeAlertParams,
+  type PartialAlertRuleParams,
+} from "./domain/alerts/params.js";
 import type { ProviderKind } from "./domain/types.js";
 import { runCollector } from "./services/collect.js";
 import { createProviderAdapter } from "./services/provider-factory.js";
@@ -338,7 +342,12 @@ export async function handleRequest(
                       NULLIF(lr.raw->'station'->'dataItemMap'->>'total_power', '')::numeric,
                       NULLIF(lr.raw->'dataItemMap'->>'total_power', '')::numeric
                     ) AS total_kwh,
-                    (SELECT count(*)::int FROM monitor.devices d WHERE d.plant_id = p.id) AS device_count
+                    (SELECT count(*)::int FROM monitor.devices d WHERE d.plant_id = p.id) AS device_count,
+                    (SELECT count(*)::int FROM monitor.alerts a WHERE a.plant_id = p.id AND a.status <> 'resolvido') AS open_alert_count,
+                    EXISTS (
+                      SELECT 1 FROM monitor.alerts a
+                      WHERE a.plant_id = p.id AND a.status <> 'resolvido' AND a.severity = 'alta'
+                    ) AS has_critical_alert
              FROM monitor.plants p
              LEFT JOIN monitor.provider_accounts pa ON pa.id = p.provider_account_id
              LEFT JOIN LATERAL (
@@ -358,12 +367,20 @@ export async function handleRequest(
         return;
       }
 
-      // GET /api/plants/:id — plant detail + devices + readings (with latest raw) + 30d daily energy + alerts
+      // GET /api/plants/:id?range=day|week|month — plant detail + devices + MPPT configs + inverter readings + prev day + daily energy + alerts
       const plantDetailMatch = /^\/api\/plants\/([0-9a-f-]{36})$/i.exec(
         url.pathname
       );
       if (method === "GET" && plantDetailMatch) {
         const plantId = plantDetailMatch[1];
+        const range = url.searchParams.get("range") ?? "day";
+        const intervalSql =
+          range === "month"
+            ? "30 days"
+            : range === "week"
+              ? "7 days"
+              : "24 hours";
+
         const detail = await withUserRls(auth.userId, async (client) => {
           const plantRes = await client.query(
             `SELECT id, tenant_id, provider_account_id, provider_plant_id, name, kwp, kind, has_battery, city, timezone, active
@@ -372,50 +389,87 @@ export async function handleRequest(
           );
           if (plantRes.rows.length === 0) return null;
 
-          const [devicesRes, readingsRes, latestRawRes, dailyRes, alertsRes] =
-            await Promise.all([
-              client.query(
-                `SELECT id, provider_device_id, kind, model, serial
-                 FROM monitor.devices
-                 WHERE plant_id = $1
-                 ORDER BY kind ASC, model ASC`,
-                [plantId]
-              ),
-              client.query(
-                `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
-                 FROM monitor.readings
-                 WHERE plant_id = $1 AND ts >= now() - interval '24 hours'
-                 ORDER BY ts ASC`,
-                [plantId]
-              ),
-              client.query(
-                `SELECT raw FROM monitor.readings
-                 WHERE plant_id = $1
-                 ORDER BY ts DESC
-                 LIMIT 1`,
-                [plantId]
-              ),
-              client.query(
-                `SELECT day, generated_kwh, consumed_kwh, exported_kwh, imported_kwh
-                 FROM monitor.energy_daily
-                 WHERE plant_id = $1 AND day >= CURRENT_DATE - interval '30 days'
-                 ORDER BY day ASC`,
-                [plantId]
-              ),
-              client.query(
-                `SELECT id, type, severity, status, opened_at, resolved_at, data
-                 FROM monitor.alerts
-                 WHERE plant_id = $1
-                 ORDER BY opened_at DESC
-                 LIMIT 30`,
-                [plantId]
-              ),
-            ]);
+          const [
+            devicesRes,
+            mpptCfgRes,
+            inverterReadingsRes,
+            readingsRes,
+            prevDayReadingsRes,
+            latestRawRes,
+            dailyRes,
+            alertsRes,
+          ] = await Promise.all([
+            client.query(
+              `SELECT id, provider_device_id, kind, model, serial
+               FROM monitor.devices
+               WHERE plant_id = $1
+               ORDER BY kind ASC, model ASC`,
+              [plantId]
+            ),
+            client.query(
+              `SELECT c.device_id, c.mppt_index, c.connected, c.label
+               FROM monitor.device_mppt_config c
+               JOIN monitor.devices d ON d.id = c.device_id
+               WHERE d.plant_id = $1
+               ORDER BY c.device_id, c.mppt_index ASC`,
+              [plantId]
+            ),
+            client.query(
+              `SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
+               FROM monitor.inverter_readings
+               WHERE plant_id = $1 AND ts >= now() - $2::interval
+               ORDER BY ts ASC
+               LIMIT 1500`,
+              [plantId, intervalSql]
+            ),
+            client.query(
+              `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
+               FROM monitor.readings
+               WHERE plant_id = $1 AND ts >= now() - $2::interval
+               ORDER BY ts ASC`,
+              [plantId, intervalSql]
+            ),
+            client.query(
+              `SELECT ts, pv_w
+               FROM monitor.readings
+               WHERE plant_id = $1
+                 AND ts >= now() - interval '48 hours'
+                 AND ts < now() - interval '24 hours'
+               ORDER BY ts ASC`,
+              [plantId]
+            ),
+            client.query(
+              `SELECT raw FROM monitor.readings
+               WHERE plant_id = $1
+               ORDER BY ts DESC
+               LIMIT 1`,
+              [plantId]
+            ),
+            client.query(
+              `SELECT day, generated_kwh, consumed_kwh, exported_kwh, imported_kwh
+               FROM monitor.energy_daily
+               WHERE plant_id = $1 AND day >= CURRENT_DATE - interval '35 days'
+               ORDER BY day ASC`,
+              [plantId]
+            ),
+            client.query(
+              `SELECT id, type, severity, status, opened_at, resolved_at, data
+               FROM monitor.alerts
+               WHERE plant_id = $1
+               ORDER BY opened_at DESC
+               LIMIT 50`,
+              [plantId]
+            ),
+          ]);
 
           return {
             plant: plantRes.rows[0],
+            range,
             devices: devicesRes.rows,
+            mpptConfigs: mpptCfgRes.rows,
+            inverterReadings: inverterReadingsRes.rows,
             readings: readingsRes.rows,
+            prevDayReadings: prevDayReadingsRes.rows,
             latestRaw: latestRawRes.rows[0]?.raw ?? null,
             dailyEnergy: dailyRes.rows,
             alerts: alertsRes.rows,
@@ -847,9 +901,140 @@ export async function handleRequest(
         return;
       }
 
-      // GET /api/alert-params (default parameters)
+      // PUT /api/devices/:deviceId/mppt-config — mark MPPT/string inputs connected or disconnected (staff)
+      const mpptCfgMatch =
+        /^\/api\/devices\/([0-9a-f-]{36})\/mppt-config$/i.exec(url.pathname);
+      if (method === "PUT" && mpptCfgMatch) {
+        const deviceId = mpptCfgMatch[1];
+        const body = await readJsonBody(req);
+        const mpptIndex = Number(body.mpptIndex);
+        const connected = Boolean(body.connected);
+        const label = body.label ? String(body.label).trim() : null;
+
+        if (!Number.isInteger(mpptIndex) || mpptIndex < 1 || mpptIndex > 64) {
+          sendJson(
+            res,
+            400,
+            { error: "mpptIndex deve ser um inteiro entre 1 e 64." },
+            origin
+          );
+          return;
+        }
+
+        const resolvedAlerts = await withUserRls(auth.userId, async (client) => {
+          await client.query(
+            `INSERT INTO monitor.device_mppt_config (device_id, mppt_index, connected, label, updated_at)
+             VALUES ($1, $2, $3, $4, now())
+             ON CONFLICT (device_id, mppt_index) DO UPDATE SET
+               connected = EXCLUDED.connected,
+               label = COALESCE(EXCLUDED.label, monitor.device_mppt_config.label),
+               updated_at = now()`,
+            [deviceId, mpptIndex, connected, label]
+          );
+
+          // If marked disconnected, immediately resolve any open string alert for this (deviceId, mpptIndex)
+          if (!connected) {
+            const resAlert = await client.query<{ id: string }>(
+              `UPDATE monitor.alerts
+               SET status = 'resolvido', resolved_at = now()
+               WHERE status <> 'resolvido'
+                 AND type IN ('string_loss', 'string_deviation')
+                 AND data->>'deviceId' = $1
+                 AND (data->>'mpptIndex')::int = $2
+               RETURNING id`,
+              [deviceId, mpptIndex]
+            );
+            return resAlert.rows.length;
+          }
+          return 0;
+        });
+
+        sendJson(
+          res,
+          200,
+          { ok: true, deviceId, mpptIndex, connected, resolvedAlerts },
+          origin
+        );
+        return;
+      }
+
+      // GET / PUT /api/alert-params (persisted per tenant in monitor.tenant_alert_params)
       if (method === "GET" && url.pathname === "/api/alert-params") {
-        sendJson(res, 200, { params: DEFAULT_ALERT_PARAMS }, origin);
+        const params = await withUserRls(auth.userId, async (client) => {
+          const r = await client.query<{ params: PartialAlertRuleParams }>(
+            "SELECT params FROM monitor.tenant_alert_params LIMIT 1"
+          );
+          return mergeAlertParams(r.rows[0]?.params);
+        });
+        sendJson(res, 200, { params }, origin);
+        return;
+      }
+
+      if (method === "PUT" && url.pathname === "/api/alert-params") {
+        const body = await readJsonBody(req);
+        const tenantId = String(body.tenantId ?? "");
+        const incoming = (body.params ?? {}) as PartialAlertRuleParams;
+        if (!tenantId) {
+          sendJson(res, 400, { error: "tenantId é obrigatório." }, origin);
+          return;
+        }
+        const merged = mergeAlertParams(incoming);
+        await withUserRls(auth.userId, async (client) => {
+          await client.query(
+            `INSERT INTO monitor.tenant_alert_params (tenant_id, params, updated_at)
+             VALUES ($1, $2, now())
+             ON CONFLICT (tenant_id) DO UPDATE SET
+               params = EXCLUDED.params,
+               updated_at = now()`,
+            [tenantId, JSON.stringify(merged)]
+          );
+        });
+        sendJson(res, 200, { ok: true, params: merged }, origin);
+        return;
+      }
+
+      // PATCH /api/customers/:userId — edit customer name & linked plants (admin only)
+      const custPatchMatch = /^\/api\/customers\/([0-9a-f-]{36})$/i.exec(
+        url.pathname
+      );
+      if (method === "PATCH" && custPatchMatch) {
+        const targetUserId = custPatchMatch[1];
+        const body = await readJsonBody(req);
+        const tenantId = String(body.tenantId ?? "");
+        const name = body.name !== undefined ? String(body.name).trim() : null;
+        const plantIds = Array.isArray(body.plantIds)
+          ? body.plantIds.map(String).filter(Boolean)
+          : null;
+
+        if (!tenantId || !(await requireTenantAdmin(auth.userId, tenantId))) {
+          sendJson(res, 403, { error: "Admin role required" }, origin);
+          return;
+        }
+
+        if (name) {
+          await pool.query(
+            'UPDATE neon_auth."user" SET name = $2, "updatedAt" = now() WHERE id = $1',
+            [targetUserId, name]
+          );
+        }
+
+        if (plantIds !== null) {
+          await pool.query(
+            `DELETE FROM monitor.plant_customers pc
+             USING monitor.plants p
+             WHERE pc.plant_id = p.id AND p.tenant_id = $1 AND pc.user_id = $2`,
+            [tenantId, targetUserId]
+          );
+          for (const pid of plantIds) {
+            await pool.query(
+              `INSERT INTO monitor.plant_customers (plant_id, user_id)
+               VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+              [pid, targetUserId]
+            );
+          }
+        }
+
+        sendJson(res, 200, { ok: true }, origin);
         return;
       }
 

@@ -1,8 +1,16 @@
 import type { Pool } from "pg";
 import type { FetchLike } from "../domain/adapter.js";
+import type { PartialAlertRuleParams } from "../domain/alerts/params.js";
 import { evaluateRegional, type RegionalPlantSnapshot } from "../domain/alerts/regional.js";
 import { evaluateAlerts } from "../domain/alerts/rules.js";
+import {
+  evaluateInverterStrings,
+  type MpptConfigMap,
+  type SiblingInverterSnapshot,
+} from "../domain/diagnostics/string-health.js";
 import type {
+  MpptReading,
+  NormalizedInverterReading,
   NormalizedReading,
   OpenAlert,
   PlantContext,
@@ -19,8 +27,10 @@ import { decryptCredentialPayload } from "./secrets.js";
 
 export interface CollectSummary {
   accountsProcessed: number;
+  accountsSkippedByCadence: number;
   accountsFailed: number;
   readingsUpserted: number;
+  inverterReadingsUpserted: number;
   dailyUpserted: number;
   alertsOpened: number;
   alertsResolved: number;
@@ -56,14 +66,17 @@ export async function runCollector(options: {
   db: Pool;
   now?: Date;
   fetchImpl?: FetchLike;
+  force?: boolean;
 }): Promise<CollectSummary> {
-  const { db, fetchImpl } = options;
+  const { db, fetchImpl, force = true } = options;
   const now = options.now ?? new Date();
 
   const summary: CollectSummary = {
     accountsProcessed: 0,
+    accountsSkippedByCadence: 0,
     accountsFailed: 0,
     readingsUpserted: 0,
+    inverterReadingsUpserted: 0,
     dailyUpserted: 0,
     alertsOpened: 0,
     alertsResolved: 0,
@@ -71,14 +84,30 @@ export async function runCollector(options: {
   };
 
   const accountsRes = await db.query<
-    ProviderAccountRecord & { encrypted_payload: string | null }
+    ProviderAccountRecord & {
+      encrypted_payload: string | null;
+      last_ok_at: Date | null;
+    }
   >(
     `SELECT pa.id, pa.tenant_id, pa.provider, pa.label, pa.base_url, pa.vault_secret_id, pa.status,
-            ps.encrypted_payload
+            pa.last_ok_at, ps.encrypted_payload
      FROM monitor.provider_accounts pa
      LEFT JOIN monitor.provider_secrets ps ON ps.id = pa.vault_secret_id
      ORDER BY pa.created_at ASC`
   );
+
+  // Cache per-tenant alert/diagnostic parameters
+  const paramsByTenant = new Map<string, PartialAlertRuleParams>();
+  const getTenantParams = async (tenantId: string) => {
+    if (paramsByTenant.has(tenantId)) return paramsByTenant.get(tenantId);
+    const res = await db.query<{ params: PartialAlertRuleParams }>(
+      "SELECT params FROM monitor.tenant_alert_params WHERE tenant_id = $1",
+      [tenantId]
+    );
+    const loaded = res.rows[0]?.params ?? {};
+    paramsByTenant.set(tenantId, loaded);
+    return loaded;
+  };
 
   const touchedTenants = new Set<string>();
 
@@ -106,6 +135,20 @@ export async function runCollector(options: {
       if (plantsRes.rows.length === 0) {
         summary.accountsProcessed += 1;
         continue;
+      }
+
+      // Respect per-provider minimum polling cadence during continuous background runs
+      if (!force && acc.last_ok_at) {
+        const elapsedMin =
+          (now.getTime() - new Date(acc.last_ok_at).getTime()) / 60_000;
+        const minCadenceMin =
+          acc.provider === "foxess"
+            ? Math.max(5, plantsRes.rows.length * 2)
+            : 5;
+        if (elapsedMin < minCadenceMin) {
+          summary.accountsSkippedByCadence += 1;
+          continue;
+        }
       }
 
       const plantRefs: PlantRef[] = plantsRes.rows.map((p) => ({
@@ -250,7 +293,94 @@ export async function runCollector(options: {
         );
       }
 
-      // 3. Evaluate per-plant alerts
+      // 2.5 Fetch and upsert per-inverter MPPT/string readings (Fronius, Fox ESS)
+      if (
+        "fetchInverterReadings" in adapter &&
+        typeof (adapter as { fetchInverterReadings?: unknown })
+          .fetchInverterReadings === "function"
+      ) {
+        try {
+          const invRowsRes = await db.query<{
+            device_id: string;
+            plant_id: string;
+            provider_plant_id: string;
+            provider_device_id: string;
+            model: string | null;
+          }>(
+            `SELECT d.id AS device_id, d.plant_id, p.provider_plant_id, d.provider_device_id, d.model
+             FROM monitor.devices d
+             JOIN monitor.plants p ON p.id = d.plant_id
+             WHERE p.provider_account_id = $1 AND p.active = true AND d.kind = 'inverter'`,
+            [acc.id]
+          );
+
+          const devByKey = new Map(
+            invRowsRes.rows.map((r) => [
+              `${r.provider_plant_id}::${r.provider_device_id}`,
+              r,
+            ])
+          );
+
+          if (invRowsRes.rows.length > 0) {
+            const invReadings = await (
+              adapter as {
+                fetchInverterReadings: (
+                  invs: Array<{
+                    providerPlantId: string;
+                    providerDeviceId: string;
+                  }>,
+                  windowMinutes?: number
+                ) => Promise<NormalizedInverterReading[]>;
+              }
+            ).fetchInverterReadings(
+              invRowsRes.rows.map((r) => ({
+                providerPlantId: r.provider_plant_id,
+                providerDeviceId: r.provider_device_id,
+              })),
+              30
+            );
+
+            for (const ir of invReadings) {
+              const meta = devByKey.get(
+                `${ir.providerPlantId}::${ir.providerDeviceId}`
+              );
+              if (!meta) continue;
+
+              await db.query(
+                `INSERT INTO monitor.inverter_readings
+                   (device_id, plant_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts, raw)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (device_id, ts) DO UPDATE SET
+                   ac_power_w = EXCLUDED.ac_power_w,
+                   dc_power_w = EXCLUDED.dc_power_w,
+                   temperature_c = EXCLUDED.temperature_c,
+                   efficiency_pct = EXCLUDED.efficiency_pct,
+                   grid_voltage_v = EXCLUDED.grid_voltage_v,
+                   mppts = EXCLUDED.mppts,
+                   raw = EXCLUDED.raw`,
+                [
+                  meta.device_id,
+                  meta.plant_id,
+                  ir.ts.toISOString(),
+                  ir.acPowerW,
+                  ir.dcPowerW,
+                  ir.temperatureC,
+                  ir.efficiencyPct,
+                  ir.gridVoltageV,
+                  JSON.stringify(ir.mppts),
+                  JSON.stringify(ir.raw ?? {}),
+                ]
+              );
+              summary.inverterReadingsUpserted += 1;
+            }
+          }
+        } catch {
+          // Non-fatal: continue with plant alerts
+        }
+      }
+
+      // 3. Evaluate per-plant alerts + deterministic MPPT/string diagnostics
+      const tenantParams = await getTenantParams(acc.tenant_id);
       for (const p of plantsRes.rows) {
         const recentRes = await db.query<{
           ts: Date;
@@ -324,7 +454,112 @@ export async function runCollector(options: {
           recentReadings,
           openAlerts,
           now,
+          params: tenantParams,
         });
+
+        // Deterministic per-inverter MPPT/string diagnostics (zero paid AI)
+        const plantInvertersRes = await db.query<{
+          id: string;
+          provider_device_id: string;
+          model: string | null;
+          serial: string | null;
+        }>(
+          `SELECT id, provider_device_id, model, serial
+           FROM monitor.devices
+           WHERE plant_id = $1 AND kind = 'inverter'`,
+          [p.id]
+        );
+
+        if (plantInvertersRes.rows.length > 0) {
+          const siblingSnapshots: SiblingInverterSnapshot[] = [];
+          const readingsByDevice = new Map<string, NormalizedInverterReading[]>();
+          const configsByDevice = new Map<string, MpptConfigMap>();
+
+          for (const inv of plantInvertersRes.rows) {
+            const [invHistRes, cfgRes] = await Promise.all([
+              db.query<{
+                ts: Date;
+                ac_power_w: string | null;
+                dc_power_w: string | null;
+                temperature_c: string | null;
+                efficiency_pct: string | null;
+                grid_voltage_v: string | null;
+                mppts: MpptReading[];
+              }>(
+                `SELECT ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
+                 FROM monitor.inverter_readings
+                 WHERE device_id = $1 AND ts >= now() - interval '14 days'
+                 ORDER BY ts DESC
+                 LIMIT 200`,
+                [inv.id]
+              ),
+              db.query<{
+                mppt_index: number;
+                connected: boolean;
+                label: string | null;
+              }>(
+                `SELECT mppt_index, connected, label
+                 FROM monitor.device_mppt_config
+                 WHERE device_id = $1`,
+                [inv.id]
+              ),
+            ]);
+
+            const mapped: NormalizedInverterReading[] = invHistRes.rows.map(
+              (r) => ({
+                providerPlantId: p.provider_plant_id,
+                providerDeviceId: inv.provider_device_id,
+                ts: new Date(r.ts),
+                acPowerW: r.ac_power_w !== null ? Number(r.ac_power_w) : null,
+                dcPowerW: r.dc_power_w !== null ? Number(r.dc_power_w) : null,
+                temperatureC:
+                  r.temperature_c !== null ? Number(r.temperature_c) : null,
+                efficiencyPct:
+                  r.efficiency_pct !== null ? Number(r.efficiency_pct) : null,
+                gridVoltageV:
+                  r.grid_voltage_v !== null ? Number(r.grid_voltage_v) : null,
+                mppts: Array.isArray(r.mppts) ? r.mppts : [],
+                raw: {},
+              })
+            );
+
+            readingsByDevice.set(inv.id, mapped);
+            if (mapped[0]) {
+              siblingSnapshots.push({
+                deviceId: inv.id,
+                acPowerW: mapped[0].acPowerW,
+              });
+            }
+
+            const cfgMap: MpptConfigMap = {};
+            for (const row of cfgRes.rows) {
+              cfgMap[row.mppt_index] = {
+                connected: row.connected,
+                label: row.label,
+              };
+            }
+            configsByDevice.set(inv.id, cfgMap);
+          }
+
+          for (const inv of plantInvertersRes.rows) {
+            const allInvReadings = readingsByDevice.get(inv.id) ?? [];
+            if (allInvReadings.length === 0) continue;
+            const diagRes = evaluateInverterStrings({
+              plant: plantCtx,
+              deviceId: inv.id,
+              deviceLabel: inv.model ?? inv.serial ?? "Inversor",
+              recentReadings: allInvReadings.slice(0, 6),
+              historicalReadings: allInvReadings,
+              mpptConfigs: configsByDevice.get(inv.id),
+              siblingInverters: siblingSnapshots,
+              openAlerts,
+              now,
+              params: tenantParams,
+            });
+            evalRes.toOpen.push(...diagRes.toOpen);
+            evalRes.toResolve.push(...diagRes.toResolve);
+          }
+        }
 
         for (const action of evalRes.toOpen) {
           const ins = await db.query<{ id: string }>(
