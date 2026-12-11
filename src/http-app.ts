@@ -1034,8 +1034,8 @@ export function createServer(): http.Server {
 
 const isMain =
   process.argv[1] &&
-  (process.argv[1].endsWith("server.js") ||
-    process.argv[1].endsWith("server.ts"));
+  (process.argv[1].endsWith("http-app.js") ||
+    process.argv[1].endsWith("http-app.ts"));
 
 if (isMain) {
   const server = createServer();

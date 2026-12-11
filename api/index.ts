@@ -1,5 +1,5 @@
 import type http from "node:http";
-import { handleRequest } from "../src/server.js";
+import { handleRequest } from "../src/http-app.js";
 
 export default async function handler(
   req: http.IncomingMessage,

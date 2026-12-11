@@ -31,7 +31,7 @@ function extractCookies(headers: Headers): string {
 }
 
 async function run(): Promise<void> {
-  const child = spawn(process.execPath, ["dist/src/server.js"], {
+  const child = spawn(process.execPath, ["dist/src/http-app.js"], {
     env: { ...process.env, PORT: String(TEST_PORT) },
     stdio: ["ignore", "pipe", "pipe"],
   });

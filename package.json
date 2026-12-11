@@ -6,8 +6,8 @@
   "scripts": {
     "build": "tsc",
     "build:web": "npm --prefix apps/web install && npm --prefix apps/web run build",
-    "start": "node dist/src/server.js",
-    "dev": "tsx src/server.ts",
+    "start": "node dist/src/http-app.js",
+    "dev": "tsx src/http-app.ts",
     "db:migrate": "tsx db/migrate.ts",
     "db:test:rls": "tsx db/run-rls-test.ts",
     "job:collect": "tsx src/jobs/run-collect.ts",
