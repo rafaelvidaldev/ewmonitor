@@ -11,6 +11,6 @@
     "resolveJsonModule": true,
     "sourceMap": true
   },
-  "include": ["neon.ts", "src/**/*.ts", "db/**/*.ts"],
+  "include": ["neon.ts", "src/**/*.ts", "db/**/*.ts", "api/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }

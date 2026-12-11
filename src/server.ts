@@ -92,23 +92,27 @@ async function requireTenantAdmin(
   return Boolean(res.rows[0]?.ok);
 }
 
-export function createServer(): http.Server {
-  return http.createServer(async (req, res) => {
-    const method = req.method ?? "GET";
-    const origin = req.headers.origin;
-    const url = new URL(
-      req.url ?? "/",
-      `http://${req.headers.host ?? "localhost"}`
-    );
+export async function handleRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse
+): Promise<void> {
+  const method = req.method ?? "GET";
+  const origin = req.headers.origin;
+  const proto = String(req.headers["x-forwarded-proto"] ?? "http");
+  const isHttps = proto === "https";
+  const url = new URL(
+    req.url ?? "/",
+    `${proto}://${req.headers.host ?? "localhost"}`
+  );
 
-    if (method === "OPTIONS") {
-      setCorsHeaders(res, origin);
-      res.writeHead(204);
-      res.end();
-      return;
-    }
+  if (method === "OPTIONS") {
+    setCorsHeaders(res, origin);
+    res.writeHead(204);
+    res.end();
+    return;
+  }
 
-    try {
+  try {
       // ------------------------------------------------------------------
       // Public health & auth proxy routes
       // ------------------------------------------------------------------
@@ -192,7 +196,9 @@ export function createServer(): http.Server {
           const encoded = Buffer.from(cookies, "utf8").toString("base64url");
           res.setHeader(
             "set-cookie",
-            `ew_neon_session=${encoded}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`
+            `ew_neon_session=${encoded}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${
+              isHttps ? "; Secure" : ""
+            }`
           );
         }
 
@@ -1018,6 +1024,11 @@ export function createServer(): http.Server {
         origin
       );
     }
+}
+
+export function createServer(): http.Server {
+  return http.createServer((req, res) => {
+    void handleRequest(req, res);
   });
 }
 

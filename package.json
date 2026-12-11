@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
+    "build:web": "npm --prefix apps/web install && npm --prefix apps/web run build",
     "start": "node dist/src/server.js",
     "dev": "tsx src/server.ts",
     "db:migrate": "tsx db/migrate.ts",
