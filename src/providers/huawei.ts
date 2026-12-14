@@ -18,6 +18,9 @@ import {
   type HuaweiStationRealKpiItem,
 } from "./huawei.map.js";
 import {
+  fetchWithTimeout,
+  isRetryableHttpStatus,
+  isTransientNetworkError,
   PerEndpointQueue,
   withRateLimitBackoff,
   type SleepFn,
@@ -92,6 +95,7 @@ export class HuaweiAdapter implements ProviderAdapter {
 
   private xsrfToken: string | null = null;
   private loginInFlight: Promise<string> | null = null;
+  private cachedDevices: HuaweiDeviceRaw[] | null = null;
 
   constructor(options: HuaweiAdapterOptions) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl);
@@ -122,14 +126,18 @@ export class HuaweiAdapter implements ProviderAdapter {
 
     this.loginInFlight = this.queue
       .schedule("login", async () => {
-        const res = await this.fetchImpl(`${this.baseUrl}login`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            userName: this.credentials.userName,
-            systemCode: this.credentials.systemCode,
-          }),
-        });
+        const res = await fetchWithTimeout(
+          this.fetchImpl,
+          `${this.baseUrl}login`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              userName: this.credentials.userName,
+              systemCode: this.credentials.systemCode,
+            }),
+          }
+        );
 
         const body = (await res.json().catch(() => ({}))) as HuaweiEnvelope<unknown>;
         const token =
@@ -165,7 +173,8 @@ export class HuaweiAdapter implements ProviderAdapter {
 
   private async postEndpoint<T>(
     endpoint: string,
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    maxRetriesOverride?: number
   ): Promise<T> {
     return withRateLimitBackoff(
       async () => {
@@ -173,14 +182,18 @@ export class HuaweiAdapter implements ProviderAdapter {
 
         const execute = async (authToken: string) =>
           this.queue.schedule(endpoint, async () => {
-            const res = await this.fetchImpl(`${this.baseUrl}${endpoint}`, {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                "xsrf-token": authToken,
-              },
-              body: JSON.stringify(payload),
-            });
+            const res = await fetchWithTimeout(
+              this.fetchImpl,
+              `${this.baseUrl}${endpoint}`,
+              {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "xsrf-token": authToken,
+                },
+                body: JSON.stringify(payload),
+              }
+            );
 
             const body = (await res.json().catch(() => ({}))) as HuaweiEnvelope<T>;
             return { res, body };
@@ -224,12 +237,14 @@ export class HuaweiAdapter implements ProviderAdapter {
         return body.data as T;
       },
       {
-        maxRetries: this.maxRetries,
+        maxRetries: maxRetriesOverride ?? this.maxRetries,
         baseDelayMs: this.baseBackoffMs,
         sleep: this.sleep,
         shouldRetry: (err) =>
-          err instanceof HuaweiApiError &&
-          (err.failCode === HUAWEI_FAIL_RATE_LIMIT || err.httpStatus === 429),
+          isTransientNetworkError(err) ||
+          (err instanceof HuaweiApiError &&
+            (err.failCode === HUAWEI_FAIL_RATE_LIMIT ||
+              isRetryableHttpStatus(err.httpStatus))),
       }
     );
   }
@@ -263,6 +278,7 @@ export class HuaweiAdapter implements ProviderAdapter {
   async listDevices(plants: PlantRef[]): Promise<HuaweiMappedDevice[]> {
     if (plants.length === 0) return [];
     const out: HuaweiMappedDevice[] = [];
+    const rawDevices: HuaweiDeviceRaw[] = [];
     const batches = chunkArray(plants, HUAWEI_MAX_STATIONS_PER_CALL);
 
     for (const batch of batches) {
@@ -272,9 +288,11 @@ export class HuaweiAdapter implements ProviderAdapter {
         { stationCodes }
       );
       for (const dev of devices ?? []) {
+        rawDevices.push(dev);
         out.push(mapHuaweiDevice(dev));
       }
     }
+    this.cachedDevices = rawDevices;
     return out;
   }
 
@@ -292,21 +310,27 @@ export class HuaweiAdapter implements ProviderAdapter {
         { stationCodes }
       );
 
-      // Enrich with real-time inverter/battery/meter telemetry via getDevList + getDevRealKpi
+      // Enrich with real-time inverter/battery/meter telemetry via getDevList (cached if already synced) + getDevRealKpi
       const devKpisByStation = new Map<
         string,
         Array<{ devTypeId: number; kpi: HuaweiDeviceRealKpiItem }>
       >();
 
       try {
-        const devices = await this.postEndpoint<HuaweiDeviceRaw[]>(
-          "getDevList",
-          { stationCodes }
-        );
+        let devices = this.cachedDevices;
+        if (devices === null) {
+          devices = await this.postEndpoint<HuaweiDeviceRaw[]>(
+            "getDevList",
+            { stationCodes }
+          );
+          this.cachedDevices = devices ?? [];
+        }
+        const batchSet = new Set(batch.map((p) => p.providerPlantId));
         const devMetaById = new Map<string, HuaweiDeviceRaw>();
         const idsByType = new Map<number, string[]>();
 
         for (const dev of devices ?? []) {
+          if (!batchSet.has(dev.stationCode)) continue;
           if (!telemetryDevTypes.has(dev.devTypeId)) continue;
           const idStr = String(dev.id);
           devMetaById.set(idStr, dev);
@@ -364,7 +388,8 @@ export class HuaweiAdapter implements ProviderAdapter {
       const stationCodes = batch.map((p) => p.providerPlantId).join(",");
       const data = await this.postEndpoint<HuaweiDailyKpiItem[]>(
         "getKpiStationDay",
-        { stationCodes, collectTime }
+        { stationCodes, collectTime },
+        1
       );
 
       for (const item of data ?? []) {

@@ -13,68 +13,14 @@ import {
   type PartialAlertRuleParams,
 } from "./domain/alerts/params.js";
 import type { ProviderKind } from "./domain/types.js";
-import { runCollector, type CollectSummary } from "./services/collect.js";
+import { runCollectorWithLock } from "./services/collect-lock.js";
 import { createProviderAdapter } from "./services/provider-factory.js";
 import {
   decryptCredentialPayload,
   encryptCredentialPayload,
 } from "./services/secrets.js";
 
-const COLLECTOR_ADVISORY_LOCK_KEY = 88421001;
-let collectorInFlight: Promise<CollectSummary> | null = null;
-
-async function runCollectorWithLock(options: {
-  force: boolean;
-}): Promise<CollectSummary & { skippedBecauseRunning?: boolean }> {
-  if (collectorInFlight) {
-    return collectorInFlight;
-  }
-
-  const run = (async (): Promise<
-    CollectSummary & { skippedBecauseRunning?: boolean }
-  > => {
-    const lockClient = await pool.connect();
-    let locked = false;
-    try {
-      const lockRes = await lockClient.query<{ acquired: boolean }>(
-        "SELECT pg_try_advisory_lock($1) AS acquired",
-        [COLLECTOR_ADVISORY_LOCK_KEY]
-      );
-      locked = Boolean(lockRes.rows[0]?.acquired);
-      if (!locked) {
-        return {
-          accountsProcessed: 0,
-          accountsSkippedByCadence: 0,
-          accountsFailed: 0,
-          readingsUpserted: 0,
-          inverterReadingsUpserted: 0,
-          dailyUpserted: 0,
-          alertsOpened: 0,
-          alertsResolved: 0,
-          errors: [],
-          skippedBecauseRunning: true,
-        };
-      }
-      return await runCollector({ db: pool, force: options.force });
-    } finally {
-      if (locked) {
-        await lockClient
-          .query("SELECT pg_advisory_unlock($1)", [COLLECTOR_ADVISORY_LOCK_KEY])
-          .catch(() => undefined);
-      }
-      lockClient.release();
-    }
-  })();
-
-  collectorInFlight = run;
-  try {
-    return await run;
-  } finally {
-    if (collectorInFlight === run) {
-      collectorInFlight = null;
-    }
-  }
-}
+// Distributed + in-process lock lives in ./services/collect-lock.ts
 
 function setCorsHeaders(res: http.ServerResponse, origin?: string): void {
   res.setHeader("access-control-allow-origin", origin ?? "*");
@@ -339,7 +285,7 @@ export async function handleRequest(
 
         if (url.pathname === "/api/jobs/collect") {
           const force = url.searchParams.get("force") === "1";
-          const summary = await runCollectorWithLock({ force });
+          const summary = await runCollectorWithLock({ db: pool, force });
           sendJson(res, 200, summary, origin);
           return;
         }
@@ -434,7 +380,8 @@ export async function handleRequest(
                LIMIT 1
              ) lr ON true
              LEFT JOIN monitor.energy_daily ed
-               ON ed.plant_id = p.id AND ed.day = CURRENT_DATE
+               ON ed.plant_id = p.id
+              AND ed.day = (now() AT TIME ZONE COALESCE(p.timezone, 'America/Sao_Paulo'))::date
              ORDER BY p.name ASC`
           );
           return r.rows;
@@ -1131,6 +1078,75 @@ export async function handleRequest(
         return;
       }
 
+      // GET /api/collector-status (authenticated) — latest collection timestamps & per-account status
+      if (method === "GET" && url.pathname === "/api/collector-status") {
+        const [accountsRes, recentRunsRes, lastOkRes] = await Promise.all([
+          withUserRls(auth.userId, async (client) => {
+            const r = await client.query<{
+              id: string;
+              provider: string;
+              label: string;
+              status: string;
+              last_ok_at: string | null;
+              last_error: string | null;
+            }>(
+              `SELECT id, provider, label, status, last_ok_at, last_error
+               FROM monitor.provider_accounts
+               ORDER BY label ASC`
+            );
+            return r.rows;
+          }),
+          withUserRls(auth.userId, async (client) => {
+            const r = await client.query<{
+              id: string;
+              ts: string;
+              ok: boolean;
+              http_status: number | null;
+              message: string | null;
+              provider: string;
+              account_label: string;
+            }>(
+              `SELECT l.id, l.ts, l.ok, l.http_status, l.message,
+                      pa.provider, pa.label AS account_label
+               FROM monitor.integration_logs l
+               JOIN monitor.provider_accounts pa ON pa.id = l.provider_account_id
+               WHERE l.endpoint = 'collect'
+               ORDER BY l.ts DESC
+               LIMIT 10`
+            );
+            return r.rows;
+          }),
+          withUserRls(auth.userId, async (client) => {
+            const r = await client.query<{ last_collect_at: string | null }>(
+              `SELECT max(l.ts) AS last_collect_at
+               FROM monitor.integration_logs l
+               WHERE l.endpoint = 'collect' AND l.ok = true`
+            );
+            return r.rows[0]?.last_collect_at ?? null;
+          }),
+        ]);
+
+        const staleMinutes = lastOkRes
+          ? Math.max(
+              0,
+              Math.round((Date.now() - new Date(lastOkRes).getTime()) / 60_000)
+            )
+          : null;
+
+        sendJson(
+          res,
+          200,
+          {
+            lastCollectAt: lastOkRes,
+            staleMinutes,
+            accounts: accountsRes,
+            recentRuns: recentRunsRes,
+          },
+          origin
+        );
+        return;
+      }
+
       // POST /api/collect-now (staff only)
       // Body: { force?: boolean } — manual click uses force=true; auto-poll uses force=false (respects cadence)
       if (method === "POST" && url.pathname === "/api/collect-now") {
@@ -1149,7 +1165,7 @@ export async function handleRequest(
           () => ({}) as Record<string, unknown>
         );
         const force = body.force !== undefined ? Boolean(body.force) : true;
-        const summary = await runCollectorWithLock({ force });
+        const summary = await runCollectorWithLock({ db: pool, force });
         sendJson(res, 200, summary, origin);
         return;
       }

@@ -25,10 +25,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repositório
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Configurar Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
           cache: "npm"
@@ -38,6 +38,7 @@ jobs:
 
       - name: Executar coletor determinístico
         env:
+          FORCE_COLOR: "0"
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           CREDENTIALS_ENCRYPTION_KEY: ${{ secrets.CREDENTIALS_ENCRYPTION_KEY }}
         run: |
@@ -54,10 +55,10 @@ jobs:
     timeout-minutes: 3
     steps:
       - name: Checkout repositório
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Configurar Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
           cache: "npm"
@@ -67,6 +68,7 @@ jobs:
 
       - name: Executar purge no Neon
         env:
+          FORCE_COLOR: "0"
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
           npx tsx -e "import { Pool } from 'pg'; const pool = new Pool({ connectionString: process.env.DATABASE_URL }); const r = await pool.query(\"SELECT monitor.purge_old_readings(interval '90 days') AS deleted\"); console.log('Purged:', r.rows[0]); await pool.end();"

@@ -339,6 +339,8 @@ export function MonitoramentoModule() {
 
     const triggerAutoCollect = async () => {
       if (cancelled || collecting) return;
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
       try {
         setCollecting(true);
         const res = await apiFetch<{
@@ -348,6 +350,7 @@ export function MonitoramentoModule() {
         }>("/api/collect-now", {
           method: "POST",
           token,
+          signal: controller.signal,
           body: JSON.stringify({ force: false }),
         });
         if (!cancelled && res.readingsUpserted > 0) {
@@ -356,6 +359,7 @@ export function MonitoramentoModule() {
       } catch {
         // Silent background error; user can inspect logs or click manual collect
       } finally {
+        window.clearTimeout(timeoutId);
         if (!cancelled) setCollecting(false);
       }
     };
@@ -435,22 +439,35 @@ export function MonitoramentoModule() {
     if (!token || collecting) return;
     setCollecting(true);
     setStatusMessage("Coletando leituras ao vivo dos fabricantes...");
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
     try {
       const res = await apiFetch<{
+        durationMs?: number;
         accountsProcessed: number;
         readingsUpserted: number;
         alertsOpened: number;
+        skippedBecauseRunning?: boolean;
         errors: Array<{ message: string }>;
       }>("/api/collect-now", {
         method: "POST",
         token,
+        signal: controller.signal,
         body: JSON.stringify({ force: true }),
       });
-      setStatusMessage(
-        `Coleta concluída: ${res.readingsUpserted} leituras atualizadas, ${res.alertsOpened} alerta(s) aberto(s)${
-          res.errors.length > 0 ? ` (${res.errors.length} erro(s))` : ""
-        }.`
-      );
+      if (res.skippedBecauseRunning) {
+        setStatusMessage("Coleta já está em andamento em outro processo. Atualizando painel...");
+      } else {
+        const secs =
+          typeof res.durationMs === "number"
+            ? ` em ${(res.durationMs / 1000).toFixed(1)}s`
+            : "";
+        setStatusMessage(
+          `Coleta concluída${secs}: ${res.readingsUpserted} leituras atualizadas, ${res.alertsOpened} alerta(s) aberto(s)${
+            res.errors.length > 0 ? ` (${res.errors.length} erro(s))` : ""
+          }.`
+        );
+      }
       await loadAll(token);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
@@ -458,8 +475,15 @@ export function MonitoramentoModule() {
         setAuthError(err.message);
         return;
       }
-      setStatusMessage(err instanceof Error ? err.message : "Erro na coleta");
+      setStatusMessage(
+        controller.signal.aborted
+          ? "A coleta atingiu o limite de 55s nesta requisição; o servidor continuará concluindo em segundo plano."
+          : err instanceof Error
+            ? err.message
+            : "Erro na coleta"
+      );
     } finally {
+      window.clearTimeout(timeoutId);
       setCollecting(false);
     }
   }
