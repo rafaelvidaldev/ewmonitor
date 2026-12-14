@@ -120,7 +120,7 @@ const DAY_BASE = {
   wireOp: "0.8",
   lampHead: "#C9D0DE",
   shadowOp: "0.16",
-  glare: "0.2",
+  glare: "0.55",
 };
 
 const NIGHT_BASE = {
@@ -536,12 +536,161 @@ export function stripHiddenDisplayNone(svg: string): string {
   return out;
 }
 
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
 /**
- * Substitutes all palette & visibility tokens in `cena-estatica.svg.txt`
- * and strips hidden SVG subtrees.
+ * Shifts a `#RRGGBB` color lighter (`pct > 0`) or darker (`pct < 0`).
+ * Used to synthesize highlight, midtone, and shadow stops from the active palette.
+ */
+export function shadeHex(hex: string, pct: number): string {
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const factor = pct / 100;
+  const nr = factor >= 0 ? r + (255 - r) * factor : r * (1 + factor);
+  const ng = factor >= 0 ? g + (255 - g) * factor : g * (1 + factor);
+  const nb = factor >= 0 ? b + (255 - b) * factor : b * (1 + factor);
+  return (
+    "#" +
+    [clampByte(nr), clampByte(ng), clampByte(nb)]
+      .map((v) => v.toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase()
+  );
+}
+
+const GRADIENT_SLOTS: ReadonlyArray<[keyof ScenePalette, string]> = [
+  ["slabTop", "gSlabTop"],
+  ["slabL", "gSlabL"],
+  ["slabR", "gSlabR"],
+  ["wallL", "gWallL"],
+  ["wallR", "gWallR"],
+  ["roof", "gRoof"],
+  ["roofBack", "gRoofBack"],
+  ["panel", "gPanel"],
+  ["win", "gWin"],
+  ["door", "gDoor"],
+  ["equip", "gEquip"],
+  ["equipD", "gEquipD"],
+  ["leaf", "gLeaf"],
+  ["leafD", "gLeafD"],
+  ["path", "gPath"],
+];
+
+function buildSceneDefs(model: ComputedSceneModel): string {
+  const { c, d } = model;
+  const isNight = d.lamp === "inline";
+  const winStops = isNight
+    ? `<stop offset="0%" stop-color="#FFF5C8"/><stop offset="55%" stop-color="${c.win}"/><stop offset="100%" stop-color="#D67C18"/>`
+    : `<stop offset="0%" stop-color="${shadeHex(c.win, 24)}"/><stop offset="52%" stop-color="${c.win}"/><stop offset="100%" stop-color="${shadeHex(c.win, -18)}"/>`;
+
+  return (
+    "<defs>" +
+    `<radialGradient id="gIslandShadow" cx="50%" cy="50%" r="50%">` +
+    `<stop offset="0%" stop-color="#060B22" stop-opacity="0.85"/>` +
+    `<stop offset="65%" stop-color="#0B1E6D" stop-opacity="0.35"/>` +
+    `<stop offset="100%" stop-color="#0B1E6D" stop-opacity="0"/>` +
+    `</radialGradient>` +
+    `<linearGradient id="gCastShadow" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="#0B1E6D" stop-opacity="1"/>` +
+    `<stop offset="100%" stop-color="#0B1E6D" stop-opacity="0.35"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gGlare" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>` +
+    `<stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.62"/>` +
+    `<stop offset="65%" stop-color="#FFFFFF" stop-opacity="0.22"/>` +
+    `<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>` +
+    `</linearGradient>` +
+    `<radialGradient id="gLampGlow" cx="50%" cy="50%" r="50%">` +
+    `<stop offset="0%" stop-color="#FFEBA6" stop-opacity="0.95"/>` +
+    `<stop offset="50%" stop-color="#FFC94D" stop-opacity="0.45"/>` +
+    `<stop offset="100%" stop-color="#FFC94D" stop-opacity="0"/>` +
+    `</radialGradient>` +
+    `<linearGradient id="gSlabTop" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.slabTop, 9)}"/>` +
+    `<stop offset="55%" stop-color="${c.slabTop}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.slabTop, -12)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gSlabL" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.slabL, 6)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.slabL, -16)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gSlabR" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.slabR, 4)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.slabR, -18)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gWallL" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.wallL, -10)}"/>` +
+    `<stop offset="45%" stop-color="${shadeHex(c.wallL, 4)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.wallL, -7)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gWallR" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.wallR, -8)}"/>` +
+    `<stop offset="40%" stop-color="${c.wallR}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.wallR, -8)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gRoof" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.roof, 15)}"/>` +
+    `<stop offset="55%" stop-color="${c.roof}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.roof, -16)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gRoofBack" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.roofBack, 12)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.roofBack, -14)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gPanel" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.panel, -12)}"/>` +
+    `<stop offset="42%" stop-color="${c.panel}"/>` +
+    `<stop offset="68%" stop-color="${shadeHex(c.panel, 20)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.panel, -12)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gWin" x1="0%" y1="0%" x2="100%" y2="100%">${winStops}</linearGradient>` +
+    `<linearGradient id="gDoor" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.door, 14)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.door, -18)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gEquip" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.equip, 6)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.equip, -11)}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="gEquipD" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.equipD, 8)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.equipD, -14)}"/>` +
+    `</linearGradient>` +
+    `<radialGradient id="gLeaf" cx="34%" cy="28%" r="72%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.leaf, 20)}"/>` +
+    `<stop offset="62%" stop-color="${c.leaf}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.leaf, -16)}"/>` +
+    `</radialGradient>` +
+    `<radialGradient id="gLeafD" cx="34%" cy="28%" r="72%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.leafD, 14)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.leafD, -18)}"/>` +
+    `</radialGradient>` +
+    `<linearGradient id="gPath" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="${shadeHex(c.path, 5)}"/>` +
+    `<stop offset="100%" stop-color="${shadeHex(c.path, -10)}"/>` +
+    `</linearGradient>` +
+    "</defs>"
+  );
+}
+
+/**
+ * Substitutes all palette & visibility tokens in `cena-estatica.svg.txt`,
+ * injects dynamic PBR-style gradient `<defs>`, and strips hidden SVG subtrees.
  */
 export function renderStaticSceneSvg(model: ComputedSceneModel): string {
   let xml = STATIC_SCENE_SVG_TEMPLATE;
+
+  // Map `fill="{{c.<slot>}}"` attributes to synthesized gradients first,
+  // preserving crisp solid colors on `stroke="..."` and small indicator elements.
+  for (const [slot, gradId] of GRADIENT_SLOTS) {
+    xml = xml.replaceAll(`fill="{{c.${slot}}}"`, `fill="url(#${gradId})"`);
+  }
+
   xml = xml.replace(/\{\{c\.([a-zA-Z0-9_]+)\}\}/g, (_m, key: string) => {
     const val = (model.c as unknown as Record<string, string>)[key];
     return typeof val === "string" ? val : "#000000";
@@ -549,5 +698,29 @@ export function renderStaticSceneSvg(model: ComputedSceneModel): string {
   xml = xml.replace(/\{\{d\.([a-zA-Z0-9_]+)\}\}/g, (_m, key: string) => {
     return model.d[key] ?? "none";
   });
+
+  // Soften island drop shadow, cast building shadows, solar glass glare, and night lamp glow
+  xml = xml
+    .replace(
+      '<ellipse cx="195.0" cy="236.0" rx="170" ry="40" fill="#0B1E6D" opacity="0.13"></ellipse>',
+      '<ellipse cx="195.0" cy="236.0" rx="174" ry="43" fill="url(#gIslandShadow)" opacity="0.34"></ellipse>'
+    )
+    .replaceAll(
+      `fill="#0B1E6D" opacity="${model.c.shadowOp}"`,
+      `fill="url(#gCastShadow)" opacity="${model.c.shadowOp}"`
+    )
+    .replaceAll(
+      `fill="#FFFFFF" opacity="${model.c.glare}"`,
+      `fill="url(#gGlare)" opacity="${model.c.glare}"`
+    )
+    .replaceAll(
+      'fill="#FFC94D" opacity="0.22"',
+      'fill="url(#gLampGlow)" opacity="0.55"'
+    );
+
+  // Inject <defs> immediately after the opening <svg ...> tag
+  const defs = buildSceneDefs(model);
+  xml = xml.replace(/(<svg\b[^>]*>)/, `$1${defs}`);
+
   return stripHiddenDisplayNone(xml);
 }

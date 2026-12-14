@@ -12,6 +12,7 @@ import Svg, {
   Circle,
   Defs,
   G,
+  LinearGradient as SvgLinearGradient,
   Path,
   Polygon,
   RadialGradient,
@@ -23,7 +24,7 @@ import { WifiOff } from "lucide-react-native";
 import type { SceneProps } from "../domain/types";
 import { FONTS, RADII } from "../theme/tokens";
 import { ANIMATED_PATHS } from "./animated-paths";
-import { computeSceneModel, renderStaticSceneSvg } from "./scene-logic";
+import { computeSceneModel, renderStaticSceneSvg, shadeHex } from "./scene-logic";
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
@@ -66,7 +67,7 @@ function AnimatedFlowLine({
     offset.setValue(0);
     const anim = Animated.loop(
       Animated.timing(offset, {
-        toValue: -22,
+        toValue: -24,
         duration: Math.max(450, Math.round(durationSec * 1000)),
         easing: Easing.linear,
         useNativeDriver: false,
@@ -78,26 +79,84 @@ function AnimatedFlowLine({
 
   return (
     <G>
+      {/* Outer ambient bloom */}
       <Path
         d={d}
         fill="none"
         stroke={color}
-        strokeWidth={7}
+        strokeWidth={10}
         strokeLinecap="round"
         strokeLinejoin="round"
-        opacity={0.22}
+        opacity={0.18}
       />
+      {/* Translucent conduit rail */}
+      <Path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={3.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        opacity={0.28}
+      />
+      {/* Animated energy beads */}
       <AnimatedPath
         d={d}
         fill="none"
         stroke={color}
-        strokeWidth={4.5}
+        strokeWidth={5}
         strokeLinecap="round"
         strokeLinejoin="round"
-        strokeDasharray="0 11"
+        strokeDasharray="2 10"
         strokeDashoffset={offset}
       />
+      {/* Bright specular core */}
+      <AnimatedPath
+        d={d}
+        fill="none"
+        stroke="#FFFFFF"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeDasharray="1 11"
+        strokeDashoffset={offset}
+        opacity={0.85}
+      />
     </G>
+  );
+}
+
+function VolumetricCloud({
+  gradId,
+  topColor,
+  bottomColor,
+}: {
+  gradId: string;
+  topColor: string;
+  bottomColor: string;
+}) {
+  return (
+    <Svg width="100%" height="100%" viewBox="0 0 120 48" preserveAspectRatio="xMidYMid meet">
+      <Defs>
+        <SvgLinearGradient id={gradId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <Stop offset="0%" stopColor={topColor} stopOpacity="0.96" />
+          <Stop offset="65%" stopColor={topColor} stopOpacity="0.88" />
+          <Stop offset="100%" stopColor={bottomColor} stopOpacity="0.82" />
+        </SvgLinearGradient>
+      </Defs>
+      <Path
+        d="M18 41 H100 C108 41 113 35 113 28 C113 21 107 16 100 16 C98 16 96 16.5 94.5 17 C92 8 83 3 73 3 C64 3 56 7.5 52.5 14.5 C49.5 11.5 45 10 40 10 C30 10 22 17 21 26 C14.5 26.5 10 31 10 35.5 C10 38.8 13.5 41 18 41 Z"
+        fill={`url(#${gradId})`}
+      />
+      <Path
+        d="M54 15 C58 8 66 5 73 5 C81 5 88 9 91 16"
+        fill="none"
+        stroke="#FFFFFF"
+        strokeWidth={1.6}
+        strokeLinecap="round"
+        opacity={0.42}
+      />
+    </Svg>
   );
 }
 
@@ -140,7 +199,14 @@ function SceneValueChip({
       ]}
     >
       <View style={styles.chipLabelRow}>
-        <View style={[styles.chipDot, { backgroundColor: dotColor }]} />
+        <View
+          style={[
+            styles.chipDotHalo,
+            { backgroundColor: `${dotColor}38` },
+          ]}
+        >
+          <View style={[styles.chipDot, { backgroundColor: dotColor }]} />
+        </View>
         <Text
           numberOfLines={1}
           style={[
@@ -407,7 +473,7 @@ export function IsometricScene({
         end={{ x: 0.5, y: 1 }}
       />
 
-      {/* Layer 2: Sun, Moon & Stars */}
+      {/* Layer 2: Atmospheric Horizon + Sun, Moon & Stars */}
       {model.showStars &&
         STARS.map((st) => (
           <Animated.View
@@ -426,51 +492,87 @@ export function IsometricScene({
           />
         ))}
 
-      {(model.showSun || model.showMoon) && (
-        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 390 360">
-            <Defs>
-              <RadialGradient id="sunHalo" cx="50%" cy="50%" r="50%">
-                <Stop
-                  offset="0%"
-                  stopColor={model.c.lampHead}
-                  stopOpacity="0.95"
-                />
-                <Stop
-                  offset="45%"
-                  stopColor={model.sunPos.core}
-                  stopOpacity="0.45"
-                />
-                <Stop offset="100%" stopColor={model.sunPos.core} stopOpacity="0" />
-              </RadialGradient>
-            </Defs>
-            {model.showSun && (
-              <G>
-                <Circle
-                  cx={(model.sunPos.xPct / 100) * 390 + 26}
-                  cy={(model.sunPos.yPct / 100) * 360 + 26}
-                  r={40}
-                  fill="url(#sunHalo)"
-                />
-                <Circle
-                  cx={(model.sunPos.xPct / 100) * 390 + 26}
-                  cy={(model.sunPos.yPct / 100) * 360 + 26}
-                  r={15}
-                  fill={model.sunPos.core}
-                />
-              </G>
-            )}
-            {model.showMoon && (
-              <G>
-                <Circle cx={304} cy={52} r={28} fill="#F5F1E3" opacity={0.18} />
-                <Circle cx={304} cy={52} r={13} fill="#F5F1E3" />
-              </G>
-            )}
-          </Svg>
-        </View>
-      )}
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Svg width="100%" height="100%" viewBox="0 0 390 360">
+          <Defs>
+            <RadialGradient id="horizonGlow" cx="50%" cy="68%" r="58%">
+              <Stop
+                offset="0%"
+                stopColor={model.showMoon || model.showStars ? "#2D479A" : "#FFFFFF"}
+                stopOpacity={model.showMoon || model.showStars ? "0.28" : "0.42"}
+              />
+              <Stop
+                offset="100%"
+                stopColor={model.showMoon || model.showStars ? "#040A22" : "#A9D8FF"}
+                stopOpacity="0"
+              />
+            </RadialGradient>
+            <RadialGradient id="sunOuterCorona" cx="50%" cy="50%" r="50%">
+              <Stop offset="0%" stopColor={model.c.lampHead} stopOpacity="0.45" />
+              <Stop offset="55%" stopColor={model.sunPos.core} stopOpacity="0.16" />
+              <Stop offset="100%" stopColor={model.sunPos.core} stopOpacity="0" />
+            </RadialGradient>
+            <RadialGradient id="sunHalo" cx="50%" cy="50%" r="50%">
+              <Stop
+                offset="0%"
+                stopColor={model.c.lampHead}
+                stopOpacity="0.95"
+              />
+              <Stop
+                offset="45%"
+                stopColor={model.sunPos.core}
+                stopOpacity="0.5"
+              />
+              <Stop offset="100%" stopColor={model.sunPos.core} stopOpacity="0" />
+            </RadialGradient>
+            <RadialGradient id="moonGlow" cx="50%" cy="50%" r="50%">
+              <Stop offset="0%" stopColor="#FFF7DC" stopOpacity="0.34" />
+              <Stop offset="100%" stopColor="#F5F1E3" stopOpacity="0" />
+            </RadialGradient>
+          </Defs>
+          <Circle cx={195} cy={245} r={220} fill="url(#horizonGlow)" />
+          {model.showSun && (
+            <G>
+              <Circle
+                cx={(model.sunPos.xPct / 100) * 390 + 26}
+                cy={(model.sunPos.yPct / 100) * 360 + 26}
+                r={76}
+                fill="url(#sunOuterCorona)"
+              />
+              <Circle
+                cx={(model.sunPos.xPct / 100) * 390 + 26}
+                cy={(model.sunPos.yPct / 100) * 360 + 26}
+                r={42}
+                fill="url(#sunHalo)"
+              />
+              <Circle
+                cx={(model.sunPos.xPct / 100) * 390 + 26}
+                cy={(model.sunPos.yPct / 100) * 360 + 26}
+                r={22}
+                fill="#FFFFFF"
+                opacity={0.22}
+              />
+              <Circle
+                cx={(model.sunPos.xPct / 100) * 390 + 26}
+                cy={(model.sunPos.yPct / 100) * 360 + 26}
+                r={15}
+                fill={model.sunPos.core}
+              />
+            </G>
+          )}
+          {model.showMoon && (
+            <G>
+              <Circle cx={304} cy={52} r={38} fill="url(#moonGlow)" />
+              <Circle cx={304} cy={52} r={14} fill="#F5F1E3" />
+              <Circle cx={299} cy={48} r={3.2} fill="#CFC8B2" opacity={0.4} />
+              <Circle cx={309} cy={55} r={2.4} fill="#CFC8B2" opacity={0.35} />
+              <Circle cx={302} cy={58} r={1.8} fill="#CFC8B2" opacity={0.35} />
+            </G>
+          )}
+        </Svg>
+      </View>
 
-      {/* Layer 3: Clouds */}
+      {/* Layer 3: Volumetric 3D SVG Clouds */}
       {model.clouds.map((cl, idx) => (
         <Animated.View
           key={idx}
@@ -480,45 +582,17 @@ export function IsometricScene({
             left: `${cl.xPct}%`,
             top: `${cl.yPct}%`,
             width: `${cl.wPct}%`,
-            height: 46,
+            height: 52,
             transform: [{ translateX: cloudTranslateX }],
           }}
         >
-          <View
-            style={{
-              position: "absolute",
-              left: "12%",
-              top: 12,
-              width: "46%",
-              height: 26,
-              borderRadius: 99,
-              backgroundColor: model.cloudCol,
-              opacity: 0.72,
-            }}
-          />
-          <View
-            style={{
-              position: "absolute",
-              left: "30%",
-              top: 2,
-              width: "44%",
-              height: 32,
-              borderRadius: 99,
-              backgroundColor: model.cloudCol,
-              opacity: 0.85,
-            }}
-          />
-          <View
-            style={{
-              position: "absolute",
-              left: "52%",
-              top: 14,
-              width: "38%",
-              height: 24,
-              borderRadius: 99,
-              backgroundColor: model.cloudCol,
-              opacity: 0.68,
-            }}
+          <VolumetricCloud
+            gradId={`cloudGrad_${idx}`}
+            topColor={model.cloudCol}
+            bottomColor={shadeHex(
+              model.cloudCol,
+              model.showRain || model.showStars ? -24 : -14
+            )}
           />
         </Animated.View>
       ))}
@@ -771,16 +845,28 @@ const styles = StyleSheet.create({
     position: "absolute",
     minWidth: 80,
     maxWidth: 96,
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: RADII.selo_cena,
     borderWidth: 1,
     gap: 1,
+    shadowColor: "#060B22",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    elevation: 4,
   },
   chipLabelRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
+  },
+  chipDotHalo: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    alignItems: "center",
+    justifyContent: "center",
   },
   chipDot: {
     width: 6,
