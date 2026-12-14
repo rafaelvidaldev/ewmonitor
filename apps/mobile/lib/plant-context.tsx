@@ -6,6 +6,7 @@ export interface MobilePlant {
   name: string;
   kwp: string | null;
   city: string | null;
+  provider?: string | null;
   has_battery: boolean;
   pv_w: string | null;
   load_w: string | null;
@@ -16,6 +17,9 @@ export interface MobilePlant {
   work_mode: "normal" | "backup" | "offline" | "fault" | "unknown" | null;
   today_kwh: string | null;
   month_kwh?: string | null;
+  total_kwh?: string | null;
+  lat?: number | null;
+  lng?: number | null;
   last_ts: string | null;
   open_alert_count?: number;
 }

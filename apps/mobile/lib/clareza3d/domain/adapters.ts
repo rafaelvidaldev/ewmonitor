@@ -1,0 +1,146 @@
+import type { PlantSnapshot, PropertyKind } from "./types";
+
+export interface RawApiPlantInput {
+  id: string;
+  name: string;
+  city?: string | null;
+  kwp?: string | number | null;
+  has_battery?: boolean | null;
+  provider?: string | null;
+  pv_w?: string | number | null;
+  load_w?: string | number | null;
+  grid_w?: string | number | null;
+  battery_w?: string | number | null;
+  battery_soc?: string | number | null;
+  grid_status?: "on" | "off" | "unknown" | string | null;
+  work_mode?: "normal" | "backup" | "offline" | "fault" | "unknown" | string | null;
+  last_ts?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  lng?: number | null;
+}
+
+const DEFAULT_VIDEIRA_LAT = -27.008;
+const DEFAULT_VIDEIRA_LON = -51.152;
+
+function toNum(v: string | number | null | undefined): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Normalizes `grid_w` into Clareza 3D sign convention:
+ *   +kW = exporting to grid ("Vai p/ rede")
+ *   -kW = importing from grid ("Vem da rede")
+ *
+ * Provider conventions in backend mappers:
+ * - Fronius (`PowerGrid`): negative = export, positive = import -> invert sign!
+ * - Fox ESS (`feedinPower - gridConsumptionPower` or net): already positive = export, negative = import
+ * - Huawei (`meter active_power`): positive = export on DTSU666-H -> keep
+ * - Intelbras: `null` (on-grid records only have `pac`)
+ */
+export function normalizeGridKwByProvider(
+  provider: string | null | undefined,
+  rawGridW: number | null
+): number | null {
+  if (rawGridW === null) return null;
+  const p = (provider ?? "").toLowerCase();
+  if (p === "fronius") {
+    return -rawGridW / 1000;
+  }
+  return rawGridW / 1000;
+}
+
+/**
+ * Normalizes `battery_w` into Clareza 3D sign convention:
+ *   +kW = charging battery
+ *   -kW = discharging battery
+ *
+ * Huawei/Fronius/FoxESS mappers store positive = charging, negative = discharging
+ * (Fronius `PowerBatt` is negative when charging in Solar.web -> invert for Fronius).
+ */
+export function normalizeBatteryKwByProvider(
+  provider: string | null | undefined,
+  rawBatteryW: number | null
+): number | null {
+  if (rawBatteryW === null) return null;
+  const p = (provider ?? "").toLowerCase();
+  if (p === "fronius") {
+    return -rawBatteryW / 1000;
+  }
+  return rawBatteryW / 1000;
+}
+
+/**
+ * Adapts the API plant record into a pure `PlantSnapshot` without modifying backend APIs.
+ */
+export function adaptApiPlantToSnapshot(
+  raw: RawApiPlantInput,
+  options?: {
+    property?: PropertyKind;
+    hasMeterOverride?: boolean;
+    faultAlertText?: string | null;
+  }
+): PlantSnapshot {
+  const pvW = toNum(raw.pv_w) ?? 0;
+  const rawLoadW = toNum(raw.load_w);
+  const rawGridW = toNum(raw.grid_w);
+  const rawBattW = toNum(raw.battery_w);
+  const soc = toNum(raw.battery_soc);
+
+  const hasMeter =
+    options?.hasMeterOverride ??
+    (rawLoadW !== null || rawGridW !== null);
+
+  const loadKw = hasMeter && rawLoadW !== null ? Math.abs(rawLoadW) / 1000 : null;
+  const gridKw = hasMeter
+    ? normalizeGridKwByProvider(raw.provider, rawGridW)
+    : null;
+  const batteryKw = normalizeBatteryKwByProvider(raw.provider, rawBattW);
+
+  const gridAvailable =
+    raw.grid_status === "off" || raw.work_mode === "backup"
+      ? false
+      : raw.grid_status === "on"
+        ? true
+        : null;
+
+  const inverterFault =
+    raw.work_mode === "fault"
+      ? {
+          code: "FAULT",
+          text: options?.faultAlertText?.trim() || "Falha no inversor",
+        }
+      : null;
+
+  const lastUpdate = raw.last_ts ? new Date(raw.last_ts) : new Date(0);
+  const kwp = toNum(raw.kwp) ?? 7.2;
+
+  return {
+    plantId: raw.id,
+    name: raw.name,
+    city: raw.city?.trim() ? `${raw.city.trim()}, SC` : "Santa Catarina",
+    kwp,
+    property: options?.property ?? "casa",
+    capabilities: {
+      hasMeter,
+      hasBattery: Boolean(raw.has_battery),
+      perModule: false,
+      microinverter: (raw.provider ?? "").toLowerCase() === "hoymiles",
+      exportLimit: false,
+    },
+    pvKw: Math.max(0, pvW / 1000),
+    loadKw,
+    gridKw,
+    batteryKw,
+    soc,
+    batteryCapacityKwh: null,
+    gridAvailable,
+    inverterFault,
+    exportLimited: false,
+    lastUpdate,
+    lat: toNum(raw.lat) ?? DEFAULT_VIDEIRA_LAT,
+    lon: toNum(raw.lon ?? raw.lng) ?? DEFAULT_VIDEIRA_LON,
+  };
+}

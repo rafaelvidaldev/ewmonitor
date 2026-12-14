@@ -8,9 +8,12 @@ import {
   Text,
   View,
 } from "react-native";
+import { useFocusEffect } from "expo-router";
 import { EnergyFlow2D } from "../../components/EnergyFlow2D";
 import { BRAND } from "../../lib/brand";
 import { useSelectedPlant, type MobilePlant } from "../../lib/plant-context";
+import { useClarezaTheme } from "../../lib/clareza3d/theme/ThemeContext";
+import { Home3DScreen } from "../../lib/clareza3d/screens/Home3DScreen";
 
 function formatUpdatedAgo(iso: string | null): string {
   if (!iso) return "Aguardando primeira leitura";
@@ -85,6 +88,21 @@ function getFriendlyStatus(plant: MobilePlant): {
 }
 
 export default function HomeScreen() {
+  const { visualClareza3D } = useClarezaTheme();
+  const [isFocused, setIsFocused] = useState(true);
+  useFocusEffect(
+    React.useCallback(() => {
+      setIsFocused(true);
+      return () => setIsFocused(false);
+    }, [])
+  );
+  if (visualClareza3D) {
+    return <Home3DScreen isFocused={isFocused} />;
+  }
+  return <LegacyHomeScreen />;
+}
+
+function LegacyHomeScreen() {
   const {
     plants,
     selectedPlant: plant,

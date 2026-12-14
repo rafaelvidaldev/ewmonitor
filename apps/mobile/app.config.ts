@@ -23,7 +23,7 @@ const config: ExpoConfig = {
     bundleIdentifier: "br.dev.apexcode.energiewende",
     supportsTablet: false,
   },
-  plugins: ["expo-router", "expo-notifications", "expo-secure-store"],
+  plugins: ["expo-router", "expo-notifications", "expo-secure-store", "expo-font"],
   extra: {
     apiUrl:
       process.env.EXPO_PUBLIC_API_URL ?? "https://ewmonitor-nu.vercel.app",
