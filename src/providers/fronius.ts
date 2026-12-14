@@ -252,41 +252,60 @@ export class FroniusAdapter implements ProviderAdapter {
     return all;
   }
 
+  private async runWithConcurrency<T, R>(
+    items: T[],
+    concurrency: number,
+    worker: (item: T) => Promise<R>
+  ): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results: R[] = new Array(items.length);
+    let nextIdx = 0;
+    const workers = Array.from(
+      { length: Math.min(concurrency, items.length) },
+      async () => {
+        while (true) {
+          const i = nextIdx;
+          nextIdx += 1;
+          if (i >= items.length) return;
+          results[i] = await worker(items[i]);
+        }
+      }
+    );
+    await Promise.all(workers);
+    return results;
+  }
+
   async listDevices(plants: PlantRef[]): Promise<FroniusMappedDevice[]> {
-    const out: FroniusMappedDevice[] = [];
-    for (const p of plants) {
+    const batches = await this.runWithConcurrency(plants, 10, async (p) => {
       const res = await this.getPath<{ devices?: FroniusDeviceRaw[] }>(
         `/pvsystems/${encodeURIComponent(p.providerPlantId)}/devices`
       );
-      for (const dev of res.devices ?? []) {
-        out.push(mapFroniusDevice(p.providerPlantId, dev));
-      }
-    }
-    return out;
+      return (res.devices ?? []).map((dev) =>
+        mapFroniusDevice(p.providerPlantId, dev)
+      );
+    });
+    return batches.flat();
   }
 
   async fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]> {
-    const out: NormalizedReading[] = [];
-    for (const p of plants) {
+    return this.runWithConcurrency(plants, 10, async (p) => {
       const flow = await this.getPath<FroniusFlowDataResponse>(
         `/pvsystems/${encodeURIComponent(p.providerPlantId)}/flowdata`
       );
-      out.push(mapFroniusFlowToReading(p.providerPlantId, flow, this.now()));
-    }
-    return out;
+      return mapFroniusFlowToReading(p.providerPlantId, flow, this.now());
+    });
   }
 
   async fetchInverterReadings(
     inverters: Array<{ providerPlantId: string; providerDeviceId: string }>,
     windowMinutes = 30
   ): Promise<NormalizedInverterReading[]> {
-    const out: NormalizedInverterReading[] = [];
     const now = this.now();
     const fmt = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
     const from = fmt(new Date(now.getTime() - windowMinutes * 60_000));
     const to = fmt(now);
 
-    for (const inv of inverters) {
+    const batches = await this.runWithConcurrency(inverters, 10, async (inv) => {
       try {
         const hist = await this.getPath<FroniusHistDataResponse>(
           `/pvsystems/${encodeURIComponent(
@@ -297,28 +316,26 @@ export class FroniusAdapter implements ProviderAdapter {
             to
           )}`
         );
-        for (const pt of hist.data ?? []) {
-          out.push(
-            mapFroniusHistPointToInverterReading(
-              inv.providerPlantId,
-              inv.providerDeviceId,
-              pt
-            )
-          );
-        }
+        return (hist.data ?? []).map((pt) =>
+          mapFroniusHistPointToInverterReading(
+            inv.providerPlantId,
+            inv.providerDeviceId,
+            pt
+          )
+        );
       } catch {
         // One offline inverter never stops the batch
+        return [];
       }
-    }
-    return out;
+    });
+    return batches.flat();
   }
 
   async fetchDailyEnergy(
     plants: PlantRef[],
     day: string
   ): Promise<NormalizedDailyEnergy[]> {
-    const out: NormalizedDailyEnergy[] = [];
-    for (const p of plants) {
+    return this.runWithConcurrency(plants, 10, async (p) => {
       const aggr = await this.getPath<FroniusAggrDataResponse>(
         `/pvsystems/${encodeURIComponent(
           p.providerPlantId
@@ -326,8 +343,7 @@ export class FroniusAdapter implements ProviderAdapter {
           day
         )}`
       );
-      out.push(mapFroniusAggrToDailyEnergy(p.providerPlantId, day, aggr));
-    }
-    return out;
+      return mapFroniusAggrToDailyEnergy(p.providerPlantId, day, aggr);
+    });
   }
 }

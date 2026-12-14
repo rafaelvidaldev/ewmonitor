@@ -5,6 +5,7 @@ dist/
 .expo/
 .env
 .env.local
+.collector.log
 .env.*.local
 apps/*/node_modules/
 apps/*/dist/
