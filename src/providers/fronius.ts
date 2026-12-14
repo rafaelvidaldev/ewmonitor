@@ -298,7 +298,7 @@ export class FroniusAdapter implements ProviderAdapter {
 
   async fetchInverterReadings(
     inverters: Array<{ providerPlantId: string; providerDeviceId: string }>,
-    windowMinutes = 30
+    windowMinutes = 240
   ): Promise<NormalizedInverterReading[]> {
     const now = this.now();
     const fmt = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -314,7 +314,7 @@ export class FroniusAdapter implements ProviderAdapter {
             inv.providerDeviceId
           )}/histdata?from=${encodeURIComponent(from)}&to=${encodeURIComponent(
             to
-          )}`
+          )}&limit=100`
         );
         return (hist.data ?? []).map((pt) =>
           mapFroniusHistPointToInverterReading(

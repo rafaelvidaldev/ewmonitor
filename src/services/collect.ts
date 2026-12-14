@@ -337,19 +337,52 @@ export async function runCollector(options: {
                 providerPlantId: r.provider_plant_id,
                 providerDeviceId: r.provider_device_id,
               })),
-              30
+              240
             );
 
+            // Deduplicate by (device_id, ts) and batch upsert in chunks of 300 for speed
+            const dedupMap = new Map<
+              string,
+              {
+                deviceId: string;
+                plantId: string;
+                tsIso: string;
+                ir: NormalizedInverterReading;
+              }
+            >();
             for (const ir of invReadings) {
               const meta = devByKey.get(
                 `${ir.providerPlantId}::${ir.providerDeviceId}`
               );
               if (!meta) continue;
+              const tsIso = ir.ts.toISOString();
+              dedupMap.set(`${meta.device_id}::${tsIso}`, {
+                deviceId: meta.device_id,
+                plantId: meta.plant_id,
+                tsIso,
+                ir,
+              });
+            }
 
+            const dedupRows = [...dedupMap.values()];
+            const CHUNK = 300;
+            for (let i = 0; i < dedupRows.length; i += CHUNK) {
+              const slice = dedupRows.slice(i, i + CHUNK);
               await db.query(
                 `INSERT INTO monitor.inverter_readings
                    (device_id, plant_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts, raw)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 SELECT * FROM unnest(
+                   $1::uuid[],
+                   $2::uuid[],
+                   $3::timestamptz[],
+                   $4::numeric[],
+                   $5::numeric[],
+                   $6::numeric[],
+                   $7::numeric[],
+                   $8::numeric[],
+                   $9::jsonb[],
+                   $10::jsonb[]
+                 )
                  ON CONFLICT (device_id, ts) DO UPDATE SET
                    ac_power_w = EXCLUDED.ac_power_w,
                    dc_power_w = EXCLUDED.dc_power_w,
@@ -359,19 +392,19 @@ export async function runCollector(options: {
                    mppts = EXCLUDED.mppts,
                    raw = EXCLUDED.raw`,
                 [
-                  meta.device_id,
-                  meta.plant_id,
-                  ir.ts.toISOString(),
-                  ir.acPowerW,
-                  ir.dcPowerW,
-                  ir.temperatureC,
-                  ir.efficiencyPct,
-                  ir.gridVoltageV,
-                  JSON.stringify(ir.mppts),
-                  JSON.stringify(ir.raw ?? {}),
+                  slice.map((x) => x.deviceId),
+                  slice.map((x) => x.plantId),
+                  slice.map((x) => x.tsIso),
+                  slice.map((x) => x.ir.acPowerW),
+                  slice.map((x) => x.ir.dcPowerW),
+                  slice.map((x) => x.ir.temperatureC),
+                  slice.map((x) => x.ir.efficiencyPct),
+                  slice.map((x) => x.ir.gridVoltageV),
+                  slice.map((x) => JSON.stringify(x.ir.mppts)),
+                  slice.map((x) => JSON.stringify(x.ir.raw ?? {})),
                 ]
               );
-              summary.inverterReadingsUpserted += 1;
+              summary.inverterReadingsUpserted += slice.length;
             }
           }
         } catch {
