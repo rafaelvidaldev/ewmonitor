@@ -5,7 +5,7 @@ import {
   PlantDetailView,
   type PlantDetailData,
 } from "./components/PlantDetailView";
-import { CustomersPanel } from "./components/CustomersPanel";
+import { CustomersPanel, type CustomerItem } from "./components/CustomersPanel";
 import {
   ParamsPanel,
   type AlertParamsShape,
@@ -78,6 +78,9 @@ interface PlantRow {
   device_count?: number;
   open_alert_count?: number;
   has_critical_alert?: boolean;
+  property_type?: "casa" | "solo" | "galpao";
+  system_type?: "on_grid" | "hybrid" | "micro";
+  has_meter?: boolean | null;
 }
 
 interface AlertRow {
@@ -91,13 +94,6 @@ interface AlertRow {
   opened_at: string;
   resolved_at: string | null;
   data: Record<string, unknown>;
-}
-
-interface CustomerRow {
-  user_id: string;
-  name: string | null;
-  email: string;
-  plants: Array<{ plant_id: string; plant_name: string }>;
 }
 
 interface HealthSummary {
@@ -209,7 +205,9 @@ export function MonitoramentoModule() {
   const [logs, setLogs] = useState<IntegrationLog[]>([]);
   const [plants, setPlants] = useState<PlantRow[]>([]);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
-  const [customers, setCustomers] = useState<CustomerRow[]>([]);
+  const [customers, setCustomers] = useState<CustomerItem[]>([]);
+  const [loadingCustomers, setLoadingCustomers] = useState(false);
+  const [customersError, setCustomersError] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthSummary | null>(null);
   const [alertParams, setAlertParams] = useState<AlertParamsShape | null>(
     null
@@ -299,11 +297,22 @@ export function MonitoramentoModule() {
         .then((r) => setLogs(r.logs))
         .catch(() => setLogs([]));
 
-      apiFetch<{ customers: CustomerRow[] }>("/api/customers", {
+      setLoadingCustomers(true);
+      apiFetch<{ customers: CustomerItem[] }>("/api/customers", {
         token: authToken,
       })
-        .then((r) => setCustomers(r.customers))
-        .catch(() => setCustomers([]));
+        .then((r) => {
+          setCustomers(r.customers ?? []);
+          setCustomersError(null);
+        })
+        .catch((err) => {
+          setCustomersError(
+            err instanceof Error
+              ? err.message
+              : "Falha ao carregar lista de clientes."
+          );
+        })
+        .finally(() => setLoadingCustomers(false));
 
       apiFetch<HealthSummary>("/api/health-summary", { token: authToken })
         .then((r) => setHealth(r))
@@ -377,6 +386,24 @@ export function MonitoramentoModule() {
       window.clearInterval(intervalTimer);
     };
   }, [token, autoCollectEnabled, loadAll]);
+
+  useEffect(() => {
+    if (!token || tab !== "clientes") return;
+    setLoadingCustomers(true);
+    apiFetch<{ customers: CustomerItem[] }>("/api/customers", { token })
+      .then((r) => {
+        setCustomers(r.customers ?? []);
+        setCustomersError(null);
+      })
+      .catch((err) => {
+        setCustomersError(
+          err instanceof Error
+            ? err.message
+            : "Falha ao carregar lista de clientes."
+        );
+      })
+      .finally(() => setLoadingCustomers(false));
+  }, [token, tab]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2088,6 +2115,8 @@ export function MonitoramentoModule() {
             tenantId={tenantId}
             customers={customers}
             plants={plants}
+            loading={loadingCustomers}
+            error={customersError}
             onReload={async () => {
               await loadAll(token);
             }}

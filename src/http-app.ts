@@ -98,6 +98,57 @@ async function requireTenantAdmin(
   return Boolean(res.rows[0]?.ok);
 }
 
+async function applyPlantConfigForCustomer(
+  tenantId: string,
+  plantIds: string[],
+  rawConfig: unknown
+): Promise<void> {
+  if (plantIds.length === 0 || !rawConfig || typeof rawConfig !== "object") {
+    return;
+  }
+  const cfg = rawConfig as Record<string, unknown>;
+  const prop =
+    cfg.propertyType === "casa" ||
+    cfg.propertyType === "solo" ||
+    cfg.propertyType === "galpao"
+      ? cfg.propertyType
+      : null;
+  const sys =
+    cfg.systemType === "on_grid" ||
+    cfg.systemType === "hybrid" ||
+    cfg.systemType === "micro"
+      ? cfg.systemType
+      : null;
+  const hasMeterProvided = "hasMeter" in cfg;
+  const hasMeter =
+    typeof cfg.hasMeter === "boolean" ? cfg.hasMeter : null;
+
+  if (!prop && !sys && !hasMeterProvided) return;
+
+  await pool.query(
+    `UPDATE monitor.plants
+     SET
+       property_type = COALESCE($3::text, property_type),
+       system_type = COALESCE($4::text, system_type),
+       kind = CASE
+         WHEN $4::text = 'hybrid' THEN 'hybrid'
+         WHEN $4::text IN ('on_grid', 'micro') THEN 'on_grid'
+         ELSE kind
+       END,
+       has_battery = CASE
+         WHEN $4::text = 'hybrid' THEN true
+         WHEN $4::text IN ('on_grid', 'micro') THEN false
+         ELSE has_battery
+       END,
+       has_meter = CASE
+         WHEN $5::boolean THEN $6::boolean
+         ELSE has_meter
+       END
+     WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+    [tenantId, plantIds, prop, sys, hasMeterProvided, hasMeter]
+  );
+}
+
 export async function handleRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse
@@ -347,7 +398,8 @@ export async function handleRequest(
         const plants = await withUserRls(auth.userId, async (client) => {
           const r = await client.query(
             `SELECT p.id, p.tenant_id, p.provider_account_id, p.provider_plant_id,
-                    p.name, p.kwp, p.kind, p.has_battery, p.city, p.timezone, p.active,
+                    p.name, p.kwp, p.kind, p.has_battery, p.property_type, p.system_type, p.has_meter,
+                    p.city, p.timezone, p.active,
                     pa.provider,
                     lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
                     lr.battery_soc, lr.grid_voltage_v, lr.grid_status, lr.work_mode,
@@ -1016,7 +1068,7 @@ export async function handleRequest(
         return;
       }
 
-      // PATCH /api/customers/:userId — edit customer name, email & linked plants (admin only)
+      // PATCH /api/customers/:userId — edit customer profile, system config & linked plants (admin only)
       const custMatch = /^\/api\/customers\/([0-9a-f-]{36})$/i.exec(
         url.pathname
       );
@@ -1029,6 +1081,23 @@ export async function handleRequest(
           body.email !== undefined
             ? String(body.email).trim().toLowerCase()
             : null;
+        const phoneProvided = body.phone !== undefined;
+        const phone = phoneProvided
+          ? String(body.phone ?? "").trim() || null
+          : null;
+        const tariffProvided = body.tariffBrl !== undefined;
+        const rawTariff =
+          tariffProvided && body.tariffBrl !== null && body.tariffBrl !== ""
+            ? Number(String(body.tariffBrl).replace(",", "."))
+            : null;
+        const tariffBrl =
+          rawTariff !== null && Number.isFinite(rawTariff) && rawTariff > 0
+            ? rawTariff
+            : null;
+        const notesProvided = body.notes !== undefined;
+        const notes = notesProvided
+          ? String(body.notes ?? "").trim() || null
+          : null;
         const plantIds = Array.isArray(body.plantIds)
           ? body.plantIds.map(String).filter(Boolean)
           : null;
@@ -1069,6 +1138,28 @@ export async function handleRequest(
           );
         }
 
+        if (phoneProvided || tariffProvided || notesProvided) {
+          await pool.query(
+            `UPDATE monitor.members
+             SET
+               phone = CASE WHEN $3::boolean THEN $4::text ELSE phone END,
+               tariff_brl = CASE WHEN $5::boolean THEN $6::numeric ELSE tariff_brl END,
+               notes = CASE WHEN $7::boolean THEN $8::text ELSE notes END
+             WHERE tenant_id = $1 AND user_id = $2`,
+            [
+              tenantId,
+              targetUserId,
+              phoneProvided,
+              phone,
+              tariffProvided,
+              tariffBrl,
+              notesProvided,
+              notes,
+            ]
+          );
+        }
+
+        let targetPlantIds = plantIds;
         if (plantIds !== null) {
           await pool.query(
             `DELETE FROM monitor.plant_customers pc
@@ -1083,6 +1174,23 @@ export async function handleRequest(
               [pid, targetUserId]
             );
           }
+        } else if (body.plantConfig) {
+          const linkedRes = await pool.query<{ plant_id: string }>(
+            `SELECT pc.plant_id
+             FROM monitor.plant_customers pc
+             JOIN monitor.plants p ON p.id = pc.plant_id
+             WHERE p.tenant_id = $1 AND pc.user_id = $2`,
+            [tenantId, targetUserId]
+          );
+          targetPlantIds = linkedRes.rows.map((r) => r.plant_id);
+        }
+
+        if (targetPlantIds && targetPlantIds.length > 0 && body.plantConfig) {
+          await applyPlantConfigForCustomer(
+            tenantId,
+            targetPlantIds,
+            body.plantConfig
+          );
         }
 
         sendJson(res, 200, { ok: true }, origin);
@@ -1282,11 +1390,33 @@ export async function handleRequest(
         }
 
         const newUserId = signUpJson.user.id;
+        const phone =
+          body.phone !== undefined
+            ? String(body.phone ?? "").trim() || null
+            : null;
+        const rawTariff =
+          body.tariffBrl !== undefined &&
+          body.tariffBrl !== null &&
+          body.tariffBrl !== ""
+            ? Number(String(body.tariffBrl).replace(",", "."))
+            : null;
+        const tariffBrl =
+          rawTariff !== null && Number.isFinite(rawTariff) && rawTariff > 0
+            ? rawTariff
+            : null;
+        const notes =
+          body.notes !== undefined
+            ? String(body.notes ?? "").trim() || null
+            : null;
+
         await pool.query(
-          `INSERT INTO monitor.members (tenant_id, user_id, role)
-           VALUES ($1, $2, 'cliente')
-           ON CONFLICT (tenant_id, user_id) DO NOTHING`,
-          [tenantId, newUserId]
+          `INSERT INTO monitor.members (tenant_id, user_id, role, phone, tariff_brl, notes)
+           VALUES ($1, $2, 'cliente', $3, $4, $5)
+           ON CONFLICT (tenant_id, user_id) DO UPDATE SET
+             phone = COALESCE(EXCLUDED.phone, monitor.members.phone),
+             tariff_brl = COALESCE(EXCLUDED.tariff_brl, monitor.members.tariff_brl),
+             notes = COALESCE(EXCLUDED.notes, monitor.members.notes)`,
+          [tenantId, newUserId, phone, tariffBrl, notes]
         );
 
         for (const pid of plantIds) {
@@ -1294,6 +1424,14 @@ export async function handleRequest(
             `INSERT INTO monitor.plant_customers (plant_id, user_id)
              VALUES ($1, $2) ON CONFLICT DO NOTHING`,
             [pid, newUserId]
+          );
+        }
+
+        if (plantIds.length > 0 && body.plantConfig) {
+          await applyPlantConfigForCustomer(
+            tenantId,
+            plantIds,
+            body.plantConfig
           );
         }
 
@@ -1322,9 +1460,20 @@ export async function handleRequest(
 
         const r = await pool.query(
           `SELECT m.user_id, m.tenant_id, u.name, u.email, m.role,
+                  m.phone, m.tariff_brl, m.notes,
                   COALESCE(
                     json_agg(
-                      json_build_object('plant_id', pc.plant_id, 'plant_name', p.name)
+                      json_build_object(
+                        'plant_id', pc.plant_id,
+                        'plant_name', p.name,
+                        'city', p.city,
+                        'kwp', p.kwp,
+                        'kind', p.kind,
+                        'has_battery', p.has_battery,
+                        'property_type', p.property_type,
+                        'system_type', p.system_type,
+                        'has_meter', p.has_meter
+                      )
                       ORDER BY p.name ASC
                     ) FILTER (WHERE pc.plant_id IS NOT NULL),
                     '[]'
@@ -1334,7 +1483,7 @@ export async function handleRequest(
            LEFT JOIN monitor.plant_customers pc ON pc.user_id = m.user_id
            LEFT JOIN monitor.plants p ON p.id = pc.plant_id AND p.tenant_id = m.tenant_id
            WHERE m.tenant_id = ANY($1::uuid[]) AND m.role = 'cliente'
-           GROUP BY m.user_id, m.tenant_id, u.name, u.email, m.role
+           GROUP BY m.user_id, m.tenant_id, u.name, u.email, m.role, m.phone, m.tariff_brl, m.notes
            ORDER BY COALESCE(NULLIF(trim(u.name), ''), u.email) ASC`,
           [tenantIds]
         );
