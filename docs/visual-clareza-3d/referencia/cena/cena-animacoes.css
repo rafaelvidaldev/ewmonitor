@@ -1,0 +1,16 @@
+.ews-flow{fill:none;stroke-width:4.5;stroke-linecap:round;stroke-dasharray:0 11;animation:ewsFlow 1.2s linear infinite}
+@keyframes ewsFlow{to{stroke-dashoffset:-22}}
+.ews-drop{position:absolute;top:-24px;width:1.4px;border-radius:2px;background:linear-gradient(180deg,rgba(255,255,255,0),rgba(225,236,255,.85));animation:ewsRain .7s linear infinite}
+@keyframes ewsRain{from{transform:translate(0,0) rotate(10deg)}to{transform:translate(-70px,420px) rotate(10deg)}}
+.ews-star{position:absolute;border-radius:50%;background:#fff;animation:ewsTw 4s ease-in-out infinite}
+@keyframes ewsTw{50%{opacity:.25}}
+.ews-cloud{position:absolute;aspect-ratio:3/1;animation:ewsDrift 34s ease-in-out infinite alternate}
+@keyframes ewsDrift{to{transform:translateX(9%)}}
+.ews-flash{position:absolute;inset:0;opacity:0;animation:ewsFlash 7s infinite}
+@keyframes ewsFlash{0%,90%,100%{opacity:0}91%{opacity:.6}92%{opacity:.05}93.5%{opacity:.4}95%{opacity:0}}
+.ews-fog{position:absolute;left:-30%;width:160%;background:radial-gradient(closest-side,rgba(255,255,255,.62),rgba(255,255,255,0));animation:ewsDrift 22s ease-in-out infinite alternate}
+.ews-pulse{transform-box:fill-box;transform-origin:center;animation:ewsPulse 1.4s ease-out infinite}
+@keyframes ewsPulse{from{transform:scale(.6);opacity:1}to{transform:scale(1.7);opacity:0}}
+.ews-weak{animation:ewsBlink 1.6s ease-in-out infinite}
+@keyframes ewsBlink{50%{fill-opacity:.08}}
+@media (prefers-reduced-motion: reduce){.ews-flow,.ews-drop,.ews-cloud,.ews-fog,.ews-star,.ews-pulse,.ews-weak,.ews-flash{animation:none}}
