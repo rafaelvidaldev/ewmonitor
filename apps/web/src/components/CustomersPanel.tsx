@@ -32,6 +32,7 @@ export function CustomersPanel({
   onStatus: (msg: string) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [plantSearch, setPlantSearch] = useState("");
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -39,12 +40,32 @@ export function CustomersPanel({
 
   const [editing, setEditing] = useState<CustomerItem | null>(null);
   const [editName, setEditName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
   const [editPlantIds, setEditPlantIds] = useState<string[]>([]);
 
   const plantById = useMemo(
     () => new Map(plants.map((p) => [p.id, p])),
     [plants]
   );
+
+  const visiblePlantsForForm = useMemo(() => {
+    const q = plantSearch.trim().toLowerCase();
+    const base = q
+      ? plants.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            (p.city ?? "").toLowerCase().includes(q)
+        )
+      : plants;
+    if (!editing) return base;
+    const selectedSet = new Set(editPlantIds);
+    return [...base].sort((a, b) => {
+      const aSel = selectedSet.has(a.id) ? 0 : 1;
+      const bSel = selectedSet.has(b.id) ? 0 : 1;
+      if (aSel !== bSel) return aSel - bSel;
+      return a.name.localeCompare(b.name);
+    });
+  }, [plants, plantSearch, editing, editPlantIds]);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -94,14 +115,42 @@ export function CustomersPanel({
         body: JSON.stringify({
           tenantId,
           name: editName,
+          email: editEmail,
           plantIds: editPlantIds,
         }),
       });
       setEditing(null);
+      setPlantSearch("");
       onStatus("Cadastro e vínculos do cliente atualizados.");
       await onReload();
     } catch (err) {
       onStatus(err instanceof Error ? err.message : "Erro ao atualizar cliente.");
+    }
+  }
+
+  async function handleDeleteCustomer(customer: CustomerItem) {
+    const confirmed = window.confirm(
+      `Remover acesso do cliente "${customer.name ?? customer.email}" e desvincular suas ${customer.plants.length} usina(s)?`
+    );
+    if (!confirmed) return;
+    onStatus("Removendo acesso do cliente...");
+    try {
+      await apiFetch(
+        `/api/customers/${customer.user_id}?tenantId=${encodeURIComponent(
+          tenantId
+        )}`,
+        {
+          method: "DELETE",
+          token,
+        }
+      );
+      if (editing?.user_id === customer.user_id) {
+        setEditing(null);
+      }
+      onStatus("Acesso do cliente removido com sucesso.");
+      await onReload();
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : "Erro ao remover cliente.");
     }
   }
 
@@ -138,13 +187,15 @@ export function CustomersPanel({
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setEditing(null)}
+                  onClick={() => {
+                    setEditing(null);
+                    setPlantSearch("");
+                  }}
                   className="text-xs text-slate-400 hover:text-white"
                 >
                   Cancelar
                 </button>
               </div>
-              <p className="text-xs text-slate-400">{editing.email}</p>
 
               <label className="block text-xs">
                 <span className="text-slate-300 font-medium">Nome</span>
@@ -156,12 +207,30 @@ export function CustomersPanel({
                 />
               </label>
 
+              <label className="block text-xs">
+                <span className="text-slate-300 font-medium">E-mail de acesso</span>
+                <input
+                  type="email"
+                  required
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                />
+              </label>
+
               <div className="space-y-2">
                 <span className="text-xs text-slate-300 font-medium block">
                   Usinas vinculadas ({editPlantIds.length} selecionadas)
                 </span>
+                <input
+                  type="search"
+                  placeholder="Filtrar usinas por nome ou cidade..."
+                  value={plantSearch}
+                  onChange={(e) => setPlantSearch(e.target.value)}
+                  className="w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-1.5 text-xs text-white"
+                />
                 <div className="max-h-56 overflow-y-auto space-y-1.5 rounded-xl bg-[#070B14] border border-white/[0.08] p-2.5">
-                  {plants.map((p) => (
+                  {visiblePlantsForForm.map((p) => (
                     <label
                       key={p.id}
                       className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer py-1 px-1.5 rounded hover:bg-white/[0.04]"
@@ -177,6 +246,11 @@ export function CustomersPanel({
                       <span className="truncate">{p.name}</span>
                     </label>
                   ))}
+                  {visiblePlantsForForm.length === 0 && (
+                    <p className="text-[11px] text-slate-500 px-1.5 py-2">
+                      Nenhuma usina encontrada para "{plantSearch}".
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -239,8 +313,15 @@ export function CustomersPanel({
                 <span className="text-xs text-slate-300 font-medium block">
                   Vincular usinas ({newPlantIds.length} selecionadas)
                 </span>
+                <input
+                  type="search"
+                  placeholder="Filtrar usinas por nome ou cidade..."
+                  value={plantSearch}
+                  onChange={(e) => setPlantSearch(e.target.value)}
+                  className="w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-1.5 text-xs text-white"
+                />
                 <div className="max-h-44 overflow-y-auto space-y-1 rounded-xl bg-[#070B14] border border-white/[0.08] p-2.5">
-                  {plants.map((p) => (
+                  {visiblePlantsForForm.map((p) => (
                     <label
                       key={p.id}
                       className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer py-1 px-1.5 rounded hover:bg-white/[0.04]"
@@ -256,6 +337,11 @@ export function CustomersPanel({
                       <span className="truncate">{p.name}</span>
                     </label>
                   ))}
+                  {visiblePlantsForForm.length === 0 && (
+                    <p className="text-[11px] text-slate-500 px-1.5 py-2">
+                      Nenhuma usina encontrada para "{plantSearch}".
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -297,28 +383,48 @@ export function CustomersPanel({
                   else if (full) issues += 1;
                 }
 
+                const isEditingCard = editing?.user_id === c.user_id;
+
                 return (
                   <div
                     key={c.user_id}
-                    className="rounded-xl bg-[#070B14]/90 border border-white/[0.07] p-4 flex flex-col justify-between gap-3"
+                    className={`rounded-xl bg-[#070B14]/90 border p-4 flex flex-col justify-between gap-3 ${
+                      isEditingCard
+                        ? "border-emerald-400/50 ring-1 ring-emerald-400/40"
+                        : "border-white/[0.07]"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-white">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-white truncate">
                           {c.name ?? "Sem nome"}
                         </div>
-                        <div className="text-xs text-slate-400">{c.email}</div>
+                        <div className="text-xs text-slate-400 truncate">
+                          {c.email}
+                        </div>
                       </div>
-                      <button
-                        onClick={() => {
-                          setEditing(c);
-                          setEditName(c.name ?? "");
-                          setEditPlantIds(c.plants.map((p) => p.plant_id));
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200 transition"
-                      >
-                        Editar
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditing(c);
+                            setEditName(c.name ?? "");
+                            setEditEmail(c.email);
+                            setEditPlantIds(c.plants.map((p) => p.plant_id));
+                            setPlantSearch("");
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200 transition"
+                        >
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCustomer(c)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-xs text-rose-300 transition"
+                        >
+                          Remover
+                        </button>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap gap-2 text-[11px] tabular-nums">
