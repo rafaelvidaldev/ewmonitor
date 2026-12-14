@@ -176,14 +176,14 @@ export class FoxEssAdapter implements ProviderAdapter {
   }
 
   async testConnection(): Promise<{ ok: true }> {
-    await this.postPath("/op/v0/device/list", { currentPage: 1, pageSize: 1 });
+    await this.postPath("/op/v0/device/list", { currentPage: 1, pageSize: 10 });
     return { ok: true };
   }
 
   async listPlants(): Promise<PlantRef[]> {
     const all: PlantRef[] = [];
     let currentPage = 1;
-    const pageSize = 100;
+    const pageSize = 50;
 
     while (true) {
       const result = await this.postPath<{
