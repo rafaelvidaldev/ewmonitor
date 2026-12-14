@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import {
   useFonts,
   PlusJakartaSans_400Regular,
@@ -70,10 +71,12 @@ export default function RootLayout() {
   if (!fontsLoaded && !fontError) return null;
 
   return (
-    <ClarezaThemeProvider>
-      <PlantProvider>
-        <RootNavigator />
-      </PlantProvider>
-    </ClarezaThemeProvider>
+    <SafeAreaProvider>
+      <ClarezaThemeProvider>
+        <PlantProvider>
+          <RootNavigator />
+        </PlantProvider>
+      </ClarezaThemeProvider>
+    </SafeAreaProvider>
   );
 }

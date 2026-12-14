@@ -1,5 +1,6 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bell, ChevronDown, MessageSquare } from "lucide-react-native";
 import { useClarezaTheme } from "../theme/ThemeContext";
 import { FONTS } from "../theme/tokens";
@@ -22,9 +23,15 @@ export function TopBar({
   onPressNotifications: () => void;
 }) {
   const { palette } = useClarezaTheme();
+  const insets = useSafeAreaInsets();
 
   return (
-    <View style={[styles.row, { backgroundColor: palette.bg }]}>
+    <View
+      style={[
+        styles.row,
+        { backgroundColor: palette.bg, paddingTop: Math.max(insets.top, 12) + 8 },
+      ]}
+    >
       <Pressable
         onPress={onPressPlant}
         disabled={!canSwitchPlant}

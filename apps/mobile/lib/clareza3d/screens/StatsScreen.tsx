@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileFetch } from "../../api";
 import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
@@ -21,6 +22,7 @@ interface DailyRow {
 export function StatsScreen() {
   const { palette, getPlantProperty } = useClarezaTheme();
   const { selectedPlant } = useSelectedPlant();
+  const insets = useSafeAreaInsets();
 
   const [period, setPeriod] = useState<"day" | "month" | "year">("month");
   const [readings, setReadings] = useState<
@@ -138,7 +140,7 @@ export function StatsScreen() {
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
       }
     >
-      <View style={styles.headerPad}>
+      <View style={[styles.headerPad, { paddingTop: Math.max(insets.top, 12) + 8 }]}>
         <Text style={[styles.screenTitle, { color: palette.text, fontFamily: FONTS.extrabold }]}>
           Estatísticas
         </Text>

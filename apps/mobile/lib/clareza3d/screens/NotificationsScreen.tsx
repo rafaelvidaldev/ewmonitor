@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { AlertTriangle, ArrowLeft, Bell, Check, Info } from "lucide-react-native";
 import { mobileFetch } from "../../api";
@@ -53,6 +54,7 @@ const ALERT_COPY: Record<string, { title: string; tip: string }> = {
 export function NotificationsScreen() {
   const router = useRouter();
   const { palette, statusColors } = useClarezaTheme();
+  const insets = useSafeAreaInsets();
 
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [filter, setFilter] = useState<"all" | "alta" | "other">("all");
@@ -159,7 +161,7 @@ export function NotificationsScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
       }

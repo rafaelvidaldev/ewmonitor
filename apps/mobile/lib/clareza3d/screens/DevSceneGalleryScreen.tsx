@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { ArrowLeft, Sun } from "lucide-react-native";
 import { Card } from "../components/Card";
@@ -62,6 +63,7 @@ const TIMES: TimeOfDay[] = ["dia", "amanhecer", "por", "noite"];
 
 export function DevSceneGalleryScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { palette, themeMode, setThemeMode, economicMode, setEconomicMode } =
     useClarezaTheme();
 
@@ -147,7 +149,7 @@ export function DevSceneGalleryScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
     >
       <View style={styles.topRow}>
         <Pressable

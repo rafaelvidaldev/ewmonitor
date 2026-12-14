@@ -292,13 +292,19 @@ describe("Clareza 3D domain — formatting, flow speed, weather & suncalc", () =
     expect(getSunriseLabel(-27.008, -51.152, midday)).toMatch(/^\d{2}:\d{2}$/);
   });
 
-  it("normalizes Fronius inverted grid/battery signs in adapter", () => {
+  it("normalizes Fronius and Fox ESS inverted grid/battery signs in adapter", () => {
     // Fronius flowdata: negative PowerGrid means exporting to grid
     expect(normalizeGridKwByProvider("fronius", -3500)).toBe(3.5);
     expect(normalizeGridKwByProvider("fronius", 1200)).toBe(-1.2);
     expect(normalizeBatteryKwByProvider("fronius", -2000)).toBe(2.0);
-    // FoxESS / Huawei keep positive export / positive charge
-    expect(normalizeGridKwByProvider("foxess", 2300)).toBe(2.3);
+    // Fox ESS mapper stores import - export (positive = import) and discharge - charge (positive = discharge)
+    expect(normalizeGridKwByProvider("foxess", 1200)).toBe(-1.2);
+    expect(normalizeGridKwByProvider("foxess", -2300)).toBe(2.3);
+    expect(normalizeBatteryKwByProvider("foxess", 55)).toBe(-0.055);
+    expect(normalizeBatteryKwByProvider("foxess", -1500)).toBe(1.5);
+    // Huawei keeps positive export / positive charge
+    expect(normalizeGridKwByProvider("huawei", 2300)).toBe(2.3);
+    expect(normalizeBatteryKwByProvider("huawei", 1500)).toBe(1.5);
 
     const snap = adaptApiPlantToSnapshot({
       id: "pl-1",

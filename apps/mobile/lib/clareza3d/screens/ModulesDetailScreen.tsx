@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { ArrowLeft, Info } from "lucide-react-native";
 import { mobileFetch } from "../../api";
@@ -30,6 +31,7 @@ export function ModulesDetailScreen() {
   const router = useRouter();
   const { palette, getPlantProperty, reduceMotion } = useClarezaTheme();
   const { selectedPlant } = useSelectedPlant();
+  const insets = useSafeAreaInsets();
 
   const [invReadings, setInvReadings] = useState<InvReading[]>([]);
   const [devices, setDevices] = useState<Array<{ id: string; model: string | null }>>([]);
@@ -87,7 +89,7 @@ export function ModulesDetailScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
       }

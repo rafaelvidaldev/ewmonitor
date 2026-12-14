@@ -36,7 +36,7 @@ function toNum(v: string | number | null | undefined): number | null {
  *
  * Provider conventions in backend mappers:
  * - Fronius (`PowerGrid`): negative = export, positive = import -> invert sign!
- * - Fox ESS (`feedinPower - gridConsumptionPower` or net): already positive = export, negative = import
+ * - Fox ESS (`gridImportW - gridExportW` in `foxess.map.ts`): positive = import, negative = export -> invert sign!
  * - Huawei (`meter active_power`): positive = export on DTSU666-H -> keep
  * - Intelbras: `null` (on-grid records only have `pac`)
  */
@@ -46,7 +46,7 @@ export function normalizeGridKwByProvider(
 ): number | null {
   if (rawGridW === null) return null;
   const p = (provider ?? "").toLowerCase();
-  if (p === "fronius") {
+  if (p === "fronius" || p === "foxess") {
     return -rawGridW / 1000;
   }
   return rawGridW / 1000;
@@ -57,8 +57,10 @@ export function normalizeGridKwByProvider(
  *   +kW = charging battery
  *   -kW = discharging battery
  *
- * Huawei/Fronius/FoxESS mappers store positive = charging, negative = discharging
- * (Fronius `PowerBatt` is negative when charging in Solar.web -> invert for Fronius).
+ * Provider conventions in backend mappers:
+ * - Huawei (`ch_discharge_power`): positive = charging, negative = discharging -> keep
+ * - Fronius (`PowerBatt` in Solar.web): negative = charging, positive = discharging -> invert sign!
+ * - Fox ESS (`batDischargeW - batChargeW` in `foxess.map.ts`): positive = discharging, negative = charging -> invert sign!
  */
 export function normalizeBatteryKwByProvider(
   provider: string | null | undefined,
@@ -66,7 +68,7 @@ export function normalizeBatteryKwByProvider(
 ): number | null {
   if (rawBatteryW === null) return null;
   const p = (provider ?? "").toLowerCase();
-  if (p === "fronius") {
+  if (p === "fronius" || p === "foxess") {
     return -rawBatteryW / 1000;
   }
   return rawBatteryW / 1000;

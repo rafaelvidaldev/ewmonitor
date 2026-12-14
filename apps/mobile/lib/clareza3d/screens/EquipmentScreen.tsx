@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
   Activity,
@@ -44,6 +45,7 @@ export function EquipmentScreen() {
   const router = useRouter();
   const { palette, statusColors } = useClarezaTheme();
   const { selectedPlant } = useSelectedPlant();
+  const insets = useSafeAreaInsets();
 
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [invReadings, setInvReadings] = useState<InvReading[]>([]);
@@ -86,7 +88,7 @@ export function EquipmentScreen() {
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
       }
     >
-      <View style={styles.headerPad}>
+      <View style={[styles.headerPad, { paddingTop: Math.max(insets.top, 12) + 8 }]}>
         <Text style={[styles.title, { color: palette.text, fontFamily: FONTS.extrabold }]}>
           Equipamentos
         </Text>

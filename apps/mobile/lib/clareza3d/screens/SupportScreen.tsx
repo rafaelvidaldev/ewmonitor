@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
   ArrowLeft,
@@ -32,6 +33,7 @@ const FAQ = [
 export function SupportScreen() {
   const router = useRouter();
   const { palette } = useClarezaTheme();
+  const insets = useSafeAreaInsets();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   function openWhatsapp(subject?: string) {
@@ -46,7 +48,7 @@ export function SupportScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
     >
       <View style={styles.topRow}>
         <Pressable

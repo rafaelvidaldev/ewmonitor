@@ -112,6 +112,8 @@ export function NowCard({
             />
             <Text
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
               style={[
                 styles.colLabel,
                 { color: palette.sub, fontFamily: FONTS.semibold },
@@ -122,6 +124,8 @@ export function NowCard({
           </View>
           <Text
             numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
             style={[
               styles.colValue,
               { color: palette.num, fontFamily: FONTS.extrabold },
@@ -138,6 +142,8 @@ export function NowCard({
             />
             <Text
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
               style={[
                 styles.colLabel,
                 { color: palette.sub, fontFamily: FONTS.semibold },
@@ -148,6 +154,8 @@ export function NowCard({
           </View>
           <Text
             numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
             style={[
               styles.colValue,
               { color: palette.num, fontFamily: FONTS.extrabold },
@@ -162,6 +170,8 @@ export function NowCard({
             <View style={[styles.dot, { backgroundColor: gridMeta.color }]} />
             <Text
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
               style={[
                 styles.colLabel,
                 { color: palette.sub, fontFamily: FONTS.semibold },
@@ -172,6 +182,8 @@ export function NowCard({
           </View>
           <Text
             numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
             style={[
               styles.colValue,
               { color: palette.num, fontFamily: FONTS.extrabold },
@@ -200,12 +212,12 @@ export function NowCard({
 
 const styles = StyleSheet.create({
   eyebrow: { fontSize: 13 },
-  columns: { flexDirection: "row", gap: 8 },
+  columns: { flexDirection: "row", gap: 6 },
   col: { flex: 1, gap: 2, minWidth: 0 },
-  labelRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  colLabel: { fontSize: 12, flexShrink: 1 },
-  colValue: { fontSize: 20, letterSpacing: -0.2 },
+  labelRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  dot: { width: 7, height: 7, borderRadius: 3.5 },
+  colLabel: { fontSize: 11.5, flexShrink: 1 },
+  colValue: { fontSize: 17, letterSpacing: -0.3 },
   sentence: {
     fontSize: 14,
     lineHeight: 20.3,

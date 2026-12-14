@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileFetch, setStoredToken } from "../../api";
 import { BRAND } from "../../brand";
 import { useSelectedPlant } from "../../plant-context";
@@ -32,6 +33,7 @@ const ALERT_TYPES = [
 
 export function ProfileScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const {
     palette,
     themeMode,
@@ -137,7 +139,7 @@ export function ProfileScreen() {
       style={[styles.container, { backgroundColor: palette.bg }]}
       contentContainerStyle={styles.content}
     >
-      <View style={styles.headerPad}>
+      <View style={[styles.headerPad, { paddingTop: Math.max(insets.top, 12) + 8 }]}>
         <Text style={[styles.title, { color: palette.text, fontFamily: FONTS.extrabold }]}>
           Perfil
         </Text>

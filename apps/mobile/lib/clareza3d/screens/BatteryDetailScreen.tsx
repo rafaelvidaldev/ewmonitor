@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import Svg, { Circle } from "react-native-svg";
 import { ArrowLeft } from "lucide-react-native";
@@ -17,6 +18,7 @@ export function BatteryDetailScreen() {
   const router = useRouter();
   const { palette, getPlantProperty } = useClarezaTheme();
   const { selectedPlant, reloadPlants } = useSelectedPlant();
+  const insets = useSafeAreaInsets();
 
   const [readings, setReadings] = useState<Array<{ ts: string; battery_soc: string | null }>>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -74,7 +76,7 @@ export function BatteryDetailScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
       }
