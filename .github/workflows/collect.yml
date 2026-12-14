@@ -1,0 +1,72 @@
+name: Coleta Automática Solar (24/7)
+
+on:
+  schedule:
+    # Coleta a cada 5 minutos (respeita cadência por marca: Fronius 5 min, Fox ESS conforme cota diária)
+    - cron: "*/5 * * * *"
+    # Limpeza diária de leituras com mais de 90 dias (03:00 UTC = 00:00 BRT)
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Forçar coleta ignorando cadência mínima"
+        required: false
+        default: "false"
+        type: boolean
+
+concurrency:
+  group: ewmonitor-collector
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    name: Coletar telemetria e avaliar alertas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Executar coletor determinístico
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CREDENTIALS_ENCRYPTION_KEY: ${{ secrets.CREDENTIALS_ENCRYPTION_KEY }}
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            npm run job:collect -- --force
+          else
+            npm run job:collect
+          fi
+
+  purge:
+    name: Expurgar leituras > 90 dias (diário)
+    if: github.event.schedule == '0 3 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Executar purge no Neon
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          npx tsx -e "import { pool } from './src/db.js'; const r = await pool.query(\"SELECT monitor.purge_old_readings(interval '90 days') AS deleted\"); console.log('Purged:', r.rows[0]); await pool.end();"

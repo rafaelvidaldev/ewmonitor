@@ -226,6 +226,10 @@ export function MonitoramentoModule() {
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [collecting, setCollecting] = useState(false);
+  const [autoCollectEnabled, setAutoCollectEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem("ew_auto_collect");
+    return saved === null ? true : saved === "1";
+  });
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [tvMode, setTvMode] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -322,10 +326,58 @@ export function MonitoramentoModule() {
   }, []);
 
   useEffect(() => {
-    if (token) {
-      void loadAll(token);
-    }
+    if (!token) return;
+    void loadAll(token);
+    // Auto-refresh screen every 60s so background collections appear automatically
+    const refreshTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadAll(token);
+      }
+    }, 60_000);
+    return () => window.clearInterval(refreshTimer);
   }, [token, loadAll]);
+
+  // Automatic background collection every 5 minutes (respects server-side cadence & advisory lock)
+  useEffect(() => {
+    if (!token || !autoCollectEnabled) return;
+    let cancelled = false;
+
+    const triggerAutoCollect = async () => {
+      if (cancelled || collecting) return;
+      try {
+        setCollecting(true);
+        const res = await apiFetch<{
+          readingsUpserted: number;
+          accountsSkippedByCadence?: number;
+          skippedBecauseRunning?: boolean;
+        }>("/api/collect-now", {
+          method: "POST",
+          token,
+          body: JSON.stringify({ force: false }),
+        });
+        if (!cancelled && res.readingsUpserted > 0) {
+          await loadAll(token);
+        }
+      } catch {
+        // Silent background error; user can inspect logs or click manual collect
+      } finally {
+        if (!cancelled) setCollecting(false);
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void triggerAutoCollect();
+    }, 4_000);
+    const intervalTimer = window.setInterval(() => {
+      void triggerAutoCollect();
+    }, 5 * 60_000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+    };
+  }, [token, autoCollectEnabled, loadAll]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -394,7 +446,11 @@ export function MonitoramentoModule() {
         readingsUpserted: number;
         alertsOpened: number;
         errors: Array<{ message: string }>;
-      }>("/api/collect-now", { method: "POST", token });
+      }>("/api/collect-now", {
+        method: "POST",
+        token,
+        body: JSON.stringify({ force: true }),
+      });
       setStatusMessage(
         `Coleta concluída: ${res.readingsUpserted} leituras atualizadas, ${res.alertsOpened} alerta(s) aberto(s)${
           res.errors.length > 0 ? ` (${res.errors.length} erro(s))` : ""
@@ -770,6 +826,29 @@ export function MonitoramentoModule() {
           </div>
 
           <div className="flex items-center gap-3 text-sm">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !autoCollectEnabled;
+                setAutoCollectEnabled(next);
+                localStorage.setItem("ew_auto_collect", next ? "1" : "0");
+              }}
+              title="Coleta automática a cada 5 minutos enquanto o painel estiver aberto"
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition ${
+                autoCollectEnabled
+                  ? "bg-emerald-500/12 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
+                  : "bg-white/[0.04] border-white/[0.08] text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  autoCollectEnabled
+                    ? "bg-emerald-400 animate-pulse"
+                    : "bg-slate-500"
+                }`}
+              />
+              {autoCollectEnabled ? "Auto 5m" : "Auto off"}
+            </button>
             <button
               onClick={() => {
                 setTvMode(true);

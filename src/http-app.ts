@@ -13,12 +13,68 @@ import {
   type PartialAlertRuleParams,
 } from "./domain/alerts/params.js";
 import type { ProviderKind } from "./domain/types.js";
-import { runCollector } from "./services/collect.js";
+import { runCollector, type CollectSummary } from "./services/collect.js";
 import { createProviderAdapter } from "./services/provider-factory.js";
 import {
   decryptCredentialPayload,
   encryptCredentialPayload,
 } from "./services/secrets.js";
+
+const COLLECTOR_ADVISORY_LOCK_KEY = 88421001;
+let collectorInFlight: Promise<CollectSummary> | null = null;
+
+async function runCollectorWithLock(options: {
+  force: boolean;
+}): Promise<CollectSummary & { skippedBecauseRunning?: boolean }> {
+  if (collectorInFlight) {
+    return collectorInFlight;
+  }
+
+  const run = (async (): Promise<
+    CollectSummary & { skippedBecauseRunning?: boolean }
+  > => {
+    const lockClient = await pool.connect();
+    let locked = false;
+    try {
+      const lockRes = await lockClient.query<{ acquired: boolean }>(
+        "SELECT pg_try_advisory_lock($1) AS acquired",
+        [COLLECTOR_ADVISORY_LOCK_KEY]
+      );
+      locked = Boolean(lockRes.rows[0]?.acquired);
+      if (!locked) {
+        return {
+          accountsProcessed: 0,
+          accountsSkippedByCadence: 0,
+          accountsFailed: 0,
+          readingsUpserted: 0,
+          inverterReadingsUpserted: 0,
+          dailyUpserted: 0,
+          alertsOpened: 0,
+          alertsResolved: 0,
+          errors: [],
+          skippedBecauseRunning: true,
+        };
+      }
+      return await runCollector({ db: pool, force: options.force });
+    } finally {
+      if (locked) {
+        await lockClient
+          .query("SELECT pg_advisory_unlock($1)", [COLLECTOR_ADVISORY_LOCK_KEY])
+          .catch(() => undefined);
+      }
+      lockClient.release();
+    }
+  })();
+
+  collectorInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (collectorInFlight === run) {
+      collectorInFlight = null;
+    }
+  }
+}
 
 function setCorsHeaders(res: http.ServerResponse, origin?: string): void {
   res.setHeader("access-control-allow-origin", origin ?? "*");
@@ -248,22 +304,32 @@ export async function handleRequest(
       }
 
       // ------------------------------------------------------------------
-      // Scheduled jobs (protected by CRON_SECRET header)
+      // Scheduled jobs (protected by CRON_SECRET via x-cron-secret or Bearer)
+      // Supports both POST (external cron) and GET (Vercel Cron)
       // ------------------------------------------------------------------
       if (
-        method === "POST" &&
+        (method === "POST" || method === "GET") &&
         (url.pathname === "/api/jobs/collect" ||
           url.pathname === "/api/jobs/purge")
       ) {
         const expected = process.env.CRON_SECRET;
-        const provided = req.headers["x-cron-secret"];
-        if (!expected || provided !== expected) {
+        const headerSecret = req.headers["x-cron-secret"];
+        const authHeader = req.headers.authorization;
+        const bearerSecret =
+          typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+            ? authHeader.slice(7).trim()
+            : null;
+        if (
+          !expected ||
+          (headerSecret !== expected && bearerSecret !== expected)
+        ) {
           sendJson(res, 401, { error: "Unauthorized job trigger" }, origin);
           return;
         }
 
         if (url.pathname === "/api/jobs/collect") {
-          const summary = await runCollector({ db: pool });
+          const force = url.searchParams.get("force") === "1";
+          const summary = await runCollectorWithLock({ force });
           sendJson(res, 200, summary, origin);
           return;
         }
@@ -1056,6 +1122,7 @@ export async function handleRequest(
       }
 
       // POST /api/collect-now (staff only)
+      // Body: { force?: boolean } — manual click uses force=true; auto-poll uses force=false (respects cadence)
       if (method === "POST" && url.pathname === "/api/collect-now") {
         const staffCheck = await pool.query<{ ok: boolean }>(
           `SELECT EXISTS (
@@ -1068,7 +1135,11 @@ export async function handleRequest(
           sendJson(res, 403, { error: "Staff role required" }, origin);
           return;
         }
-        const summary = await runCollector({ db: pool });
+        const body = await readJsonBody(req).catch(
+          () => ({}) as Record<string, unknown>
+        );
+        const force = body.force !== undefined ? Boolean(body.force) : true;
+        const summary = await runCollectorWithLock({ force });
         sendJson(res, 200, summary, origin);
         return;
       }
