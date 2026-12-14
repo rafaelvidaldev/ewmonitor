@@ -1016,15 +1016,19 @@ export async function handleRequest(
         return;
       }
 
-      // PATCH /api/customers/:userId — edit customer name & linked plants (admin only)
-      const custPatchMatch = /^\/api\/customers\/([0-9a-f-]{36})$/i.exec(
+      // PATCH /api/customers/:userId — edit customer name, email & linked plants (admin only)
+      const custMatch = /^\/api\/customers\/([0-9a-f-]{36})$/i.exec(
         url.pathname
       );
-      if (method === "PATCH" && custPatchMatch) {
-        const targetUserId = custPatchMatch[1];
+      if (method === "PATCH" && custMatch) {
+        const targetUserId = custMatch[1];
         const body = await readJsonBody(req);
         const tenantId = String(body.tenantId ?? "");
         const name = body.name !== undefined ? String(body.name).trim() : null;
+        const email =
+          body.email !== undefined
+            ? String(body.email).trim().toLowerCase()
+            : null;
         const plantIds = Array.isArray(body.plantIds)
           ? body.plantIds.map(String).filter(Boolean)
           : null;
@@ -1032,6 +1036,30 @@ export async function handleRequest(
         if (!tenantId || !(await requireTenantAdmin(auth.userId, tenantId))) {
           sendJson(res, 403, { error: "Admin role required" }, origin);
           return;
+        }
+
+        if (email !== null && email !== "") {
+          try {
+            await pool.query(
+              'UPDATE neon_auth."user" SET email = $2, "updatedAt" = now() WHERE id = $1',
+              [targetUserId, email]
+            );
+          } catch (emailErr) {
+            const pgCode =
+              typeof emailErr === "object" && emailErr !== null
+                ? (emailErr as { code?: string }).code
+                : undefined;
+            if (pgCode === "23505") {
+              sendJson(
+                res,
+                409,
+                { error: "Já existe outro usuário cadastrado com esse e-mail." },
+                origin
+              );
+              return;
+            }
+            throw emailErr;
+          }
         }
 
         if (name) {
@@ -1056,6 +1084,36 @@ export async function handleRequest(
             );
           }
         }
+
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
+      // DELETE /api/customers/:userId — unlink all tenant plants & remove customer membership (admin only)
+      if (method === "DELETE" && custMatch) {
+        const targetUserId = custMatch[1];
+        const body = await readJsonBody(req).catch(
+          () => ({}) as Record<string, unknown>
+        );
+        const tenantId =
+          url.searchParams.get("tenantId") ?? String(body.tenantId ?? "");
+
+        if (!tenantId || !(await requireTenantAdmin(auth.userId, tenantId))) {
+          sendJson(res, 403, { error: "Admin role required" }, origin);
+          return;
+        }
+
+        await pool.query(
+          `DELETE FROM monitor.plant_customers pc
+           USING monitor.plants p
+           WHERE pc.plant_id = p.id AND p.tenant_id = $1 AND pc.user_id = $2`,
+          [tenantId, targetUserId]
+        );
+        await pool.query(
+          `DELETE FROM monitor.members
+           WHERE tenant_id = $1 AND user_id = $2 AND role = 'cliente'`,
+          [tenantId, targetUserId]
+        );
 
         sendJson(res, 200, { ok: true }, origin);
         return;
@@ -1248,24 +1306,39 @@ export async function handleRequest(
         return;
       }
 
-      // GET /api/customers & POST /api/customers/link (admin)
+      // GET /api/customers & POST /api/customers/link (staff only; pool query reads neon_auth."user" scoped by staff tenants)
       if (method === "GET" && url.pathname === "/api/customers") {
-        const rows = await withUserRls(auth.userId, async (client) => {
-          const r = await client.query(
-            `SELECT m.user_id, u.name, u.email, m.role,
-                    COALESCE(json_agg(json_build_object('plant_id', pc.plant_id, 'plant_name', p.name))
-                      FILTER (WHERE pc.plant_id IS NOT NULL), '[]') AS plants
-             FROM monitor.members m
-             JOIN neon_auth."user" u ON u.id = m.user_id
-             LEFT JOIN monitor.plant_customers pc ON pc.user_id = m.user_id
-             LEFT JOIN monitor.plants p ON p.id = pc.plant_id
-             WHERE m.role = 'cliente'
-             GROUP BY m.user_id, u.name, u.email, m.role
-             ORDER BY u.name ASC`
-          );
-          return r.rows;
-        });
-        sendJson(res, 200, { customers: rows }, origin);
+        const staffRes = await pool.query<{ tenant_id: string }>(
+          `SELECT tenant_id
+           FROM monitor.members
+           WHERE user_id = $1 AND role IN ('admin', 'tecnico')`,
+          [auth.userId]
+        );
+        const tenantIds = staffRes.rows.map((r) => r.tenant_id);
+        if (tenantIds.length === 0) {
+          sendJson(res, 403, { error: "Staff role required" }, origin);
+          return;
+        }
+
+        const r = await pool.query(
+          `SELECT m.user_id, m.tenant_id, u.name, u.email, m.role,
+                  COALESCE(
+                    json_agg(
+                      json_build_object('plant_id', pc.plant_id, 'plant_name', p.name)
+                      ORDER BY p.name ASC
+                    ) FILTER (WHERE pc.plant_id IS NOT NULL),
+                    '[]'
+                  ) AS plants
+           FROM monitor.members m
+           JOIN neon_auth."user" u ON u.id = m.user_id
+           LEFT JOIN monitor.plant_customers pc ON pc.user_id = m.user_id
+           LEFT JOIN monitor.plants p ON p.id = pc.plant_id AND p.tenant_id = m.tenant_id
+           WHERE m.tenant_id = ANY($1::uuid[]) AND m.role = 'cliente'
+           GROUP BY m.user_id, m.tenant_id, u.name, u.email, m.role
+           ORDER BY COALESCE(NULLIF(trim(u.name), ''), u.email) ASC`,
+          [tenantIds]
+        );
+        sendJson(res, 200, { customers: r.rows }, origin);
         return;
       }
 
