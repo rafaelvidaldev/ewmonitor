@@ -328,5 +328,25 @@ describe("Clareza 3D domain — formatting, flow speed, weather & suncalc", () =
     expect(buildSceneAccessibilityLabel(snap, "sol")).toBe(
       "Casa: solar 6,0 kW, consumo 2,0 kW, ensolarado"
     );
+
+    const microSnap = adaptApiPlantToSnapshot({
+      id: "pl-2",
+      name: "Galpão Industrial",
+      city: "Caçador",
+      kwp: 45,
+      has_battery: false,
+      property_type: "galpao",
+      system_type: "micro",
+      has_meter: false,
+      provider: "fronius",
+      pv_w: 18500,
+      load_w: 1000,
+      grid_w: -17500,
+      last_ts: NOW.toISOString(),
+    });
+    expect(microSnap.property).toBe("galpao");
+    expect(deriveSystemKind(microSnap)).toBe("micro");
+    expect(microSnap.capabilities.hasMeter).toBe(false);
+    expect(microSnap.loadKw).toBeNull();
   });
 });

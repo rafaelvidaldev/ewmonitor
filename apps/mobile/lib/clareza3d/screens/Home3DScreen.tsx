@@ -160,7 +160,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   const snapshot = useMemo(() => {
     if (!selectedPlant) return null;
     return adaptApiPlantToSnapshot(selectedPlant, {
-      property: getPlantProperty(selectedPlant.id),
+      property: selectedPlant.property_type ?? getPlantProperty(selectedPlant.id),
     });
   }, [selectedPlant, getPlantProperty]);
 

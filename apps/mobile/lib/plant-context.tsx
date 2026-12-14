@@ -8,6 +8,9 @@ export interface MobilePlant {
   city: string | null;
   provider?: string | null;
   has_battery: boolean;
+  property_type?: "casa" | "solo" | "galpao" | null;
+  system_type?: "on_grid" | "hybrid" | "micro" | null;
+  has_meter?: boolean | null;
   pv_w: string | null;
   load_w: string | null;
   grid_w: string | null;

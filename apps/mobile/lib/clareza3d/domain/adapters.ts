@@ -6,6 +6,9 @@ export interface RawApiPlantInput {
   city?: string | null;
   kwp?: string | number | null;
   has_battery?: boolean | null;
+  property_type?: PropertyKind | null;
+  system_type?: "on_grid" | "hybrid" | "micro" | null;
+  has_meter?: boolean | null;
   provider?: string | null;
   pv_w?: string | number | null;
   load_w?: string | number | null;
@@ -93,7 +96,9 @@ export function adaptApiPlantToSnapshot(
 
   const hasMeter =
     options?.hasMeterOverride ??
-    (rawLoadW !== null || rawGridW !== null);
+    (typeof raw.has_meter === "boolean"
+      ? raw.has_meter
+      : rawLoadW !== null || rawGridW !== null);
 
   const loadKw = hasMeter && rawLoadW !== null ? Math.abs(rawLoadW) / 1000 : null;
   const gridKw = hasMeter
@@ -119,17 +124,36 @@ export function adaptApiPlantToSnapshot(
   const lastUpdate = raw.last_ts ? new Date(raw.last_ts) : new Date(0);
   const kwp = toNum(raw.kwp) ?? 7.2;
 
+  const resolvedProperty: PropertyKind =
+    options?.property ??
+    (raw.property_type === "casa" ||
+    raw.property_type === "solo" ||
+    raw.property_type === "galpao"
+      ? raw.property_type
+      : "casa");
+
+  const resolvedHasBattery =
+    raw.system_type === "hybrid"
+      ? true
+      : raw.system_type === "on_grid" || raw.system_type === "micro"
+        ? false
+        : Boolean(raw.has_battery);
+
+  const resolvedMicro =
+    raw.system_type === "micro" ||
+    (raw.provider ?? "").toLowerCase() === "hoymiles";
+
   return {
     plantId: raw.id,
     name: raw.name,
     city: raw.city?.trim() ? `${raw.city.trim()}, SC` : "Santa Catarina",
     kwp,
-    property: options?.property ?? "casa",
+    property: resolvedProperty,
     capabilities: {
       hasMeter,
-      hasBattery: Boolean(raw.has_battery),
+      hasBattery: resolvedHasBattery,
       perModule: false,
-      microinverter: (raw.provider ?? "").toLowerCase() === "hoymiles",
+      microinverter: resolvedMicro,
       exportLimit: false,
     },
     pvKw: Math.max(0, pvW / 1000),
