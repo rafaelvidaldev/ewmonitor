@@ -19,6 +19,7 @@ import type {
   ProviderKind,
 } from "../domain/types.js";
 import { dispatchAlertNotifications } from "./notify.js";
+import { extractHuaweiInverterReadingsFromRaw } from "../providers/huawei.map.js";
 import {
   createProviderAdapter,
   type ProviderAccountRecord,
@@ -293,12 +294,13 @@ export async function runCollector(options: {
         );
       }
 
-      // 2.5 Fetch and upsert per-inverter MPPT/string readings (Fronius, Fox ESS)
-      if (
+      // 2.5 Fetch (Fronius, Fox ESS) or extract zero-cost (Huawei) per-inverter MPPT/string readings
+      const hasAdapterInverterFetch =
         "fetchInverterReadings" in adapter &&
         typeof (adapter as { fetchInverterReadings?: unknown })
-          .fetchInverterReadings === "function"
-      ) {
+          .fetchInverterReadings === "function";
+
+      if (hasAdapterInverterFetch || acc.provider === "huawei") {
         try {
           const invRowsRes = await db.query<{
             device_id: string;
@@ -322,23 +324,32 @@ export async function runCollector(options: {
           );
 
           if (invRowsRes.rows.length > 0) {
-            const invReadings = await (
-              adapter as {
-                fetchInverterReadings: (
-                  invs: Array<{
-                    providerPlantId: string;
-                    providerDeviceId: string;
-                  }>,
-                  windowMinutes?: number
-                ) => Promise<NormalizedInverterReading[]>;
-              }
-            ).fetchInverterReadings(
-              invRowsRes.rows.map((r) => ({
-                providerPlantId: r.provider_plant_id,
-                providerDeviceId: r.provider_device_id,
-              })),
-              240
-            );
+            const invReadings: NormalizedInverterReading[] =
+              hasAdapterInverterFetch
+                ? await (
+                    adapter as {
+                      fetchInverterReadings: (
+                        invs: Array<{
+                          providerPlantId: string;
+                          providerDeviceId: string;
+                        }>,
+                        windowMinutes?: number
+                      ) => Promise<NormalizedInverterReading[]>;
+                    }
+                  ).fetchInverterReadings(
+                    invRowsRes.rows.map((r) => ({
+                      providerPlantId: r.provider_plant_id,
+                      providerDeviceId: r.provider_device_id,
+                    })),
+                    240
+                  )
+                : readings.flatMap((r) =>
+                    extractHuaweiInverterReadingsFromRaw(
+                      r.providerPlantId,
+                      r.ts,
+                      r.raw
+                    )
+                  );
 
             // Deduplicate by (device_id, ts) and batch upsert in chunks of 300 for speed
             const dedupMap = new Map<

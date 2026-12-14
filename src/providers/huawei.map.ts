@@ -1,7 +1,9 @@
 import type {
   DeviceKind,
   GridStatus,
+  MpptReading,
   NormalizedDailyEnergy,
+  NormalizedInverterReading,
   NormalizedReading,
   PlantRef,
   WorkMode,
@@ -223,4 +225,89 @@ export function mapHuaweiDailyKpiToEnergy(
     importedKwh: toFiniteNumber(map.buy_power),
     raw: item,
   };
+}
+
+/**
+ * Extracts per-inverter MPPT/string telemetry directly from the already-fetched
+ * Huawei Northbound reading (`raw.devices`), requiring ZERO extra API calls.
+ */
+export function extractHuaweiInverterReadingsFromRaw(
+  providerPlantId: string,
+  ts: Date,
+  raw: unknown
+): NormalizedInverterReading[] {
+  if (!raw || typeof raw !== "object") return [];
+  const rec = raw as {
+    devices?: Array<{
+      devTypeId?: number;
+      kpi?: { devId?: number | string; dataItemMap?: Record<string, unknown> };
+    }>;
+  };
+  if (!Array.isArray(rec.devices)) return [];
+
+  const out: NormalizedInverterReading[] = [];
+  for (const dev of rec.devices) {
+    if (dev.devTypeId !== 1 && dev.devTypeId !== 38) continue;
+    const devId = dev.kpi?.devId;
+    if (devId === undefined || devId === null) continue;
+    const dmap = dev.kpi?.dataItemMap ?? {};
+
+    const mppts: MpptReading[] = [];
+    for (let s = 1; s <= 36; s += 1) {
+      const u = toFiniteNumber(dmap[`pv${s}_u`]);
+      const i = toFiniteNumber(dmap[`pv${s}_i`]);
+      if (u === null && i === null) continue;
+      // Skip completely dead trailing channels (both 0 V and 0 A) unless lower channels are active
+      const voltageV = u;
+      const currentA = i;
+      const powerW =
+        voltageV !== null && currentA !== null
+          ? Number((voltageV * currentA).toFixed(1))
+          : null;
+      mppts.push({ index: s, voltageV, currentA, powerW });
+    }
+
+    // Trim trailing all-zero channels (e.g. pv5..pv26 = 0V/0A on a 4-string inverter)
+    // while keeping any channel that has voltage > 0 (like parallel unused strings 995V / 0A)
+    while (
+      mppts.length > 0 &&
+      (mppts[mppts.length - 1].voltageV ?? 0) === 0 &&
+      (mppts[mppts.length - 1].currentA ?? 0) === 0
+    ) {
+      mppts.pop();
+    }
+
+    const activeKw = toFiniteNumber(dmap.active_power);
+    const mpptKw = toFiniteNumber(dmap.mppt_power);
+    const tempC = toFiniteNumber(dmap.temperature);
+    const effPct = toFiniteNumber(dmap.efficiency);
+    const phaseVolts = [
+      toFiniteNumber(dmap.a_u),
+      toFiniteNumber(dmap.b_u),
+      toFiniteNumber(dmap.c_u),
+    ].filter((v): v is number => v !== null && v > 0);
+    const gridVoltageV =
+      phaseVolts.length > 0
+        ? Number(
+            (
+              phaseVolts.reduce((a, b) => a + b, 0) / phaseVolts.length
+            ).toFixed(1)
+          )
+        : null;
+
+    out.push({
+      providerPlantId,
+      providerDeviceId: String(devId),
+      ts,
+      acPowerW: activeKw !== null ? Number((activeKw * 1000).toFixed(1)) : null,
+      dcPowerW: mpptKw !== null ? Number((mpptKw * 1000).toFixed(1)) : null,
+      temperatureC: tempC,
+      efficiencyPct: effPct,
+      gridVoltageV,
+      mppts,
+      raw: dev.kpi ?? {},
+    });
+  }
+
+  return out;
 }
