@@ -12,6 +12,7 @@ import {
 import { useRouter } from "expo-router";
 import { mobileFetch, setStoredToken } from "../../lib/api";
 import { BRAND } from "../../lib/brand";
+import { useClarezaTheme } from "../../lib/clareza3d/theme/ThemeContext";
 
 const ALERT_TYPES = [
   { type: "grid_outage", label: "Falta de energia da Celesc" },
@@ -34,6 +35,7 @@ function parseHour(str: string | null | undefined, fallback: number): number {
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const { setVisualClareza3D } = useClarezaTheme();
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>({
     grid_outage: true,
     low_battery_backup: true,
@@ -143,6 +145,23 @@ export default function SettingsScreen() {
       style={[styles.container, { backgroundColor: BRAND.backgroundColor }]}
       contentContainerStyle={styles.content}
     >
+      {__DEV__ && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Visual Clareza 3D (DEV)</Text>
+          <Text style={styles.hint}>
+            Você está vendo o layout legado 2D porque a opção Clareza 3D foi desativada.
+          </Text>
+          <Pressable
+            onPress={() => {
+              setVisualClareza3D(true);
+              router.replace("/(tabs)");
+            }}
+            style={styles.reactivateBtn}
+          >
+            <Text style={styles.reactivateText}>Reativar Visual Clareza 3D</Text>
+          </Pressable>
+        </View>
+      )}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
           <Text style={styles.cardTitle}>Avisos no celular</Text>
@@ -301,4 +320,11 @@ const styles = StyleSheet.create({
   logoutText: { color: "#FFFFFF", fontSize: 18, fontWeight: "700" },
   deleteBtn: { paddingVertical: 12, alignItems: "center" },
   deleteText: { color: "#F87171", fontSize: 15, fontWeight: "600" },
+  reactivateBtn: {
+    backgroundColor: BRAND.primaryColor,
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: "center",
+  },
+  reactivateText: { color: "#0B1E6D", fontSize: 16, fontWeight: "800" },
 });
