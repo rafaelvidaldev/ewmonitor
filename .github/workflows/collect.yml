@@ -69,4 +69,4 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
-          npx tsx -e "import { pool } from './src/db.js'; const r = await pool.query(\"SELECT monitor.purge_old_readings(interval '90 days') AS deleted\"); console.log('Purged:', r.rows[0]); await pool.end();"
+          npx tsx -e "import { Pool } from 'pg'; const pool = new Pool({ connectionString: process.env.DATABASE_URL }); const r = await pool.query(\"SELECT monitor.purge_old_readings(interval '90 days') AS deleted\"); console.log('Purged:', r.rows[0]); await pool.end();"
