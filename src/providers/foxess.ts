@@ -19,6 +19,10 @@ import {
   type FoxEssReportItem,
 } from "./foxess.map.js";
 import {
+  collectWithIsolation,
+  fetchWithTimeout,
+  isRetryableHttpStatus,
+  isTransientNetworkError,
   PerEndpointQueue,
   withRateLimitBackoff,
   type SleepFn,
@@ -113,18 +117,22 @@ export class FoxEssAdapter implements ProviderAdapter {
           const apiKey = this.credentials.apiKey.trim();
           const signature = buildFoxEssSignature(apiPath, apiKey, timestamp);
 
-          const res = await this.fetchImpl(`${this.baseUrl}${apiPath}`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "user-agent": "EnergieWendeMonitor/1.0",
-              token: this.credentials.apiKey.trim(),
-              timestamp,
-              signature,
-              lang: "en",
-            },
-            body: JSON.stringify(payload),
-          });
+          const res = await fetchWithTimeout(
+            this.fetchImpl,
+            `${this.baseUrl}${apiPath}`,
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "user-agent": "EnergieWendeMonitor/1.0",
+                token: this.credentials.apiKey.trim(),
+                timestamp,
+                signature,
+                lang: "en",
+              },
+              body: JSON.stringify(payload),
+            }
+          );
 
           const rawText = await res.text().catch(() => "");
           let body: FoxEssEnvelope<T> = {};
@@ -169,8 +177,10 @@ export class FoxEssAdapter implements ProviderAdapter {
         baseDelayMs: this.baseBackoffMs,
         sleep: this.sleep,
         shouldRetry: (err) =>
-          err instanceof FoxEssApiError &&
-          (err.errno === FOXESS_ERRNO_RATE_LIMIT || err.httpStatus === 429),
+          isTransientNetworkError(err) ||
+          (err instanceof FoxEssApiError &&
+            (err.errno === FOXESS_ERRNO_RATE_LIMIT ||
+              isRetryableHttpStatus(err.httpStatus))),
       }
     );
   }
@@ -245,23 +255,17 @@ export class FoxEssAdapter implements ProviderAdapter {
   }
 
   async fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]> {
-    const readings: NormalizedReading[] = [];
-
-    for (const plant of plants) {
+    return collectWithIsolation(plants, 1, async (plant) => {
       const result = await this.postPath<FoxEssRealQueryResult[]>(
         "/op/v0/device/real/query",
         { sn: plant.providerPlantId, variables: [] }
       );
 
       const first = result?.[0];
-      if (first) {
-        readings.push(
-          mapFoxEssRealQueryToReading(plant.providerPlantId, first, this.now())
-        );
-      }
-    }
-
-    return readings;
+      return first
+        ? mapFoxEssRealQueryToReading(plant.providerPlantId, first, this.now())
+        : null;
+    });
   }
 
   async fetchDailyEnergy(
@@ -273,9 +277,7 @@ export class FoxEssAdapter implements ProviderAdapter {
     const month = Number(monthStr);
     const dayNum = Number(dayStr);
 
-    const out: NormalizedDailyEnergy[] = [];
-
-    for (const plant of plants) {
+    return collectWithIsolation(plants, 1, async (plant) => {
       const items = await this.postPath<FoxEssReportItem[]>(
         "/op/v0/device/report/query",
         {
@@ -288,11 +290,11 @@ export class FoxEssAdapter implements ProviderAdapter {
         }
       );
 
-      out.push(
-        mapFoxEssReportToDailyEnergy(plant.providerPlantId, day, items ?? [])
+      return mapFoxEssReportToDailyEnergy(
+        plant.providerPlantId,
+        day,
+        items ?? []
       );
-    }
-
-    return out;
+    });
   }
 }

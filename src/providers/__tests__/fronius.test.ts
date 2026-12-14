@@ -225,6 +225,70 @@ describe("FroniusAdapter (Solar.web Query API)", () => {
       currentA: 6.4,
     });
   });
+
+  it("isolates single-plant HTTP 500 errors and throws only if all plants fail", async () => {
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/pvsystems/bad-plant/flowdata")) {
+        return jsonResponse({ message: "upstream fault" }, 500);
+      }
+      if (url.includes("/pvsystems/good-plant/flowdata")) {
+        return jsonResponse({
+          pvSystemId: "good-plant",
+          status: { isOnline: true, backupMode: false },
+          data: {
+            logDateTime: "2026-12-10T15:00:00Z",
+            channels: [{ channelName: "PowerPV", unit: "W", value: 2100 }],
+          },
+        });
+      }
+      return jsonResponse({ message: "not found" }, 404);
+    });
+
+    const adapter = new FroniusAdapter({
+      credentials: { accessKeyId: "FKIA-1", accessKeyValue: "VAL-1" },
+      fetch: mockFetch,
+      minIntervalMs: 0,
+      maxRetries: 1,
+      baseBackoffMs: 1,
+      sleep: async () => {},
+    });
+
+    const partial = await adapter.fetchReadings([
+      {
+        providerPlantId: "bad-plant",
+        name: "Bad",
+        kind: "on_grid",
+        hasBattery: false,
+        city: null,
+        timezone: "America/Sao_Paulo",
+      },
+      {
+        providerPlantId: "good-plant",
+        name: "Good",
+        kind: "on_grid",
+        hasBattery: false,
+        city: null,
+        timezone: "America/Sao_Paulo",
+      },
+    ]);
+    expect(partial).toHaveLength(1);
+    expect(partial[0].providerPlantId).toBe("good-plant");
+    expect(partial[0].pvW).toBe(2100);
+
+    await expect(
+      adapter.fetchReadings([
+        {
+          providerPlantId: "bad-plant",
+          name: "Bad",
+          kind: "on_grid",
+          hasBattery: false,
+          city: null,
+          timezone: "America/Sao_Paulo",
+        },
+      ])
+    ).rejects.toThrow();
+  });
 });
 
 describe("Fronius mapper — real fixtures (fixtures/fronius/*.json)", () => {

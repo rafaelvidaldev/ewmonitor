@@ -1,13 +1,13 @@
 import { pool } from "../db.js";
-import { runCollector } from "../services/collect.js";
+import { runCollectorWithLock } from "../services/collect-lock.js";
 
 const INTERVAL_MS = Number(process.env.COLLECT_INTERVAL_MS ?? 5 * 60_000);
 
 async function tick(): Promise<void> {
   try {
-    const summary = await runCollector({ db: pool, force: false });
+    const summary = await runCollectorWithLock({ db: pool, force: false });
     console.log(
-      `[collector ${new Date().toISOString()}] accounts=${summary.accountsProcessed} readings=${summary.readingsUpserted} invReadings=${summary.inverterReadingsUpserted} alertsOpened=${summary.alertsOpened}`
+      `[collector ${new Date().toISOString()}] durationMs=${summary.durationMs} accounts=${summary.accountsProcessed} skipped=${Boolean(summary.skippedBecauseRunning)} readings=${summary.readingsUpserted} invReadings=${summary.inverterReadingsUpserted} alertsOpened=${summary.alertsOpened}`
     );
   } catch (err) {
     console.error("[collector] tick error:", err);

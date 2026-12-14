@@ -1,6 +1,6 @@
 import { config as loadDotenv } from "dotenv";
 import { Pool } from "pg";
-import { runCollector } from "../services/collect.js";
+import { runCollectorWithLock } from "../services/collect-lock.js";
 
 loadDotenv({ path: ".env.local", quiet: true });
 loadDotenv({ quiet: true });
@@ -11,10 +11,20 @@ async function main(): Promise<void> {
     throw new Error("DATABASE_URL não configurada no ambiente.");
   }
 
-  const pool = new Pool({ connectionString, max: 10 });
+  const pool = new Pool({
+    connectionString,
+    max: 12,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
+    query_timeout: 25_000,
+  });
+  pool.on("error", (err) => {
+    console.error("[pg pool error]", err.message);
+  });
+
   const force = process.argv.includes("--force");
   try {
-    const summary = await runCollector({ db: pool, force });
+    const summary = await runCollectorWithLock({ db: pool, force });
     console.log("Collector finished:", JSON.stringify(summary, null, 2));
   } finally {
     await pool.end();

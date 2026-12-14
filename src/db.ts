@@ -6,6 +6,13 @@ import { neonEnv } from "./env.js";
 export const pool = new Pool({
   connectionString: neonEnv.postgres.databaseUrl,
   max: 10,
+  connectionTimeoutMillis: 10_000,
+  idleTimeoutMillis: 30_000,
+  query_timeout: 25_000,
+});
+
+pool.on("error", (err) => {
+  console.error("[pg pool error]", err.message);
 });
 
 export interface DbHealth {

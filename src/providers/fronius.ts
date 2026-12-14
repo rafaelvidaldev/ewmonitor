@@ -20,7 +20,12 @@ import {
   type FroniusPvSystemRaw,
 } from "./fronius.map.js";
 import {
+  collectWithIsolation,
+  fetchWithTimeout,
+  isRetryableHttpStatus,
+  isTransientNetworkError,
   PerEndpointQueue,
+  runWithConcurrency,
   withRateLimitBackoff,
   type SleepFn,
 } from "./rate-limiter.js";
@@ -120,14 +125,18 @@ export class FroniusAdapter implements ProviderAdapter {
 
     this.jwtInFlight = this.queue
       .schedule("/iam/jwt", async () => {
-        const res = await this.fetchImpl(`${this.baseUrl}/iam/jwt`, {
-          method: "POST",
-          headers: this.baseHeaders(null),
-          body: JSON.stringify({
-            userId: this.credentials.userId!.trim(),
-            password: this.credentials.password!,
-          }),
-        });
+        const res = await fetchWithTimeout(
+          this.fetchImpl,
+          `${this.baseUrl}/iam/jwt`,
+          {
+            method: "POST",
+            headers: this.baseHeaders(null),
+            body: JSON.stringify({
+              userId: this.credentials.userId!.trim(),
+              password: this.credentials.password!,
+            }),
+          }
+        );
 
         const rawText = await res.text().catch(() => "");
         let body: { jwtToken?: string; message?: string } = {};
@@ -170,10 +179,14 @@ export class FroniusAdapter implements ProviderAdapter {
 
         const execute = (token: string | null) =>
           this.queue.schedule(apiPath.split("?")[0], async () => {
-            const res = await this.fetchImpl(`${this.baseUrl}${apiPath}`, {
-              method: "GET",
-              headers: this.baseHeaders(token),
-            });
+            const res = await fetchWithTimeout(
+              this.fetchImpl,
+              `${this.baseUrl}${apiPath}`,
+              {
+                method: "GET",
+                headers: this.baseHeaders(token),
+              }
+            );
             const rawText = await res.text().catch(() => "");
             let body: unknown = {};
             if (rawText) {
@@ -216,7 +229,9 @@ export class FroniusAdapter implements ProviderAdapter {
         baseDelayMs: this.baseBackoffMs,
         sleep: this.sleep,
         shouldRetry: (err) =>
-          err instanceof FroniusApiError && err.httpStatus === 429,
+          isTransientNetworkError(err) ||
+          (err instanceof FroniusApiError &&
+            isRetryableHttpStatus(err.httpStatus)),
       }
     );
   }
@@ -252,31 +267,8 @@ export class FroniusAdapter implements ProviderAdapter {
     return all;
   }
 
-  private async runWithConcurrency<T, R>(
-    items: T[],
-    concurrency: number,
-    worker: (item: T) => Promise<R>
-  ): Promise<R[]> {
-    if (items.length === 0) return [];
-    const results: R[] = new Array(items.length);
-    let nextIdx = 0;
-    const workers = Array.from(
-      { length: Math.min(concurrency, items.length) },
-      async () => {
-        while (true) {
-          const i = nextIdx;
-          nextIdx += 1;
-          if (i >= items.length) return;
-          results[i] = await worker(items[i]);
-        }
-      }
-    );
-    await Promise.all(workers);
-    return results;
-  }
-
   async listDevices(plants: PlantRef[]): Promise<FroniusMappedDevice[]> {
-    const batches = await this.runWithConcurrency(plants, 10, async (p) => {
+    const batches = await collectWithIsolation(plants, 12, async (p) => {
       const res = await this.getPath<{ devices?: FroniusDeviceRaw[] }>(
         `/pvsystems/${encodeURIComponent(p.providerPlantId)}/devices`
       );
@@ -288,7 +280,7 @@ export class FroniusAdapter implements ProviderAdapter {
   }
 
   async fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]> {
-    return this.runWithConcurrency(plants, 10, async (p) => {
+    return collectWithIsolation(plants, 12, async (p) => {
       const flow = await this.getPath<FroniusFlowDataResponse>(
         `/pvsystems/${encodeURIComponent(p.providerPlantId)}/flowdata`
       );
@@ -298,14 +290,14 @@ export class FroniusAdapter implements ProviderAdapter {
 
   async fetchInverterReadings(
     inverters: Array<{ providerPlantId: string; providerDeviceId: string }>,
-    windowMinutes = 240
+    windowMinutes = 30
   ): Promise<NormalizedInverterReading[]> {
     const now = this.now();
     const fmt = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
     const from = fmt(new Date(now.getTime() - windowMinutes * 60_000));
     const to = fmt(now);
 
-    const batches = await this.runWithConcurrency(inverters, 10, async (inv) => {
+    const batches = await runWithConcurrency(inverters, 12, async (inv) => {
       try {
         const hist = await this.getPath<FroniusHistDataResponse>(
           `/pvsystems/${encodeURIComponent(
@@ -335,7 +327,7 @@ export class FroniusAdapter implements ProviderAdapter {
     plants: PlantRef[],
     day: string
   ): Promise<NormalizedDailyEnergy[]> {
-    return this.runWithConcurrency(plants, 10, async (p) => {
+    return collectWithIsolation(plants, 12, async (p) => {
       const aggr = await this.getPath<FroniusAggrDataResponse>(
         `/pvsystems/${encodeURIComponent(
           p.providerPlantId

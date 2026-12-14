@@ -221,6 +221,71 @@ describe("FoxEssAdapter (signature, rate-limit backoff & unit conversion)", () =
       { index: 2, voltageV: 535, currentA: 4.4, powerW: 2354 },
     ]);
   });
+
+  it("isolates single-plant failures in fetchReadings and throws only if all plants fail", async () => {
+    const mockFetch = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { sn?: string };
+        if (body.sn === "BAD-SN") {
+          return jsonResponse({ errno: 40001, msg: "device error" }, 500);
+        }
+        return jsonResponse({
+          errno: 0,
+          result: [
+            {
+              deviceSN: "GOOD-SN",
+              time: "2026-12-10T15:00:00Z",
+              datas: [{ variable: "pvPower", value: 1.8, unit: "kW" }],
+            },
+          ],
+        });
+      }
+    );
+
+    const adapter = new FoxEssAdapter({
+      credentials: { apiKey: "fox-key" },
+      fetch: mockFetch,
+      minIntervalMs: 0,
+      maxRetries: 1,
+      baseBackoffMs: 1,
+      sleep: async () => {},
+    });
+
+    const partial = await adapter.fetchReadings([
+      {
+        providerPlantId: "BAD-SN",
+        name: "Bad",
+        kind: "on_grid",
+        hasBattery: false,
+        city: null,
+        timezone: "America/Sao_Paulo",
+      },
+      {
+        providerPlantId: "GOOD-SN",
+        name: "Good",
+        kind: "on_grid",
+        hasBattery: false,
+        city: null,
+        timezone: "America/Sao_Paulo",
+      },
+    ]);
+    expect(partial).toHaveLength(1);
+    expect(partial[0].providerPlantId).toBe("GOOD-SN");
+    expect(partial[0].pvW).toBe(1800);
+
+    await expect(
+      adapter.fetchReadings([
+        {
+          providerPlantId: "BAD-SN",
+          name: "Bad",
+          kind: "on_grid",
+          hasBattery: false,
+          city: null,
+          timezone: "America/Sao_Paulo",
+        },
+      ])
+    ).rejects.toThrow();
+  });
 });
 
 describe("FoxESS mapper — real fixtures (fixtures/foxess/*.json)", () => {

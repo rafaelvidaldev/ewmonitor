@@ -16,6 +16,10 @@ import {
   type IntelbrasPlantRaw,
 } from "./intelbras.map.js";
 import {
+  collectWithIsolation,
+  fetchWithTimeout,
+  isRetryableHttpStatus,
+  isTransientNetworkError,
   PerEndpointQueue,
   withRateLimitBackoff,
   type SleepFn,
@@ -108,15 +112,19 @@ export class IntelbrasAdapter implements ProviderAdapter {
 
     this.loginInFlight = this.queue
       .schedule("/login", async () => {
-        const res = await this.fetchImpl(`${this.baseUrl}/login`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json",
-            plus: this.credentials.plus,
-          },
-          body: JSON.stringify({ email: this.credentials.email }),
-        });
+        const res = await fetchWithTimeout(
+          this.fetchImpl,
+          `${this.baseUrl}/login`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json",
+              plus: this.credentials.plus,
+            },
+            body: JSON.stringify({ email: this.credentials.email }),
+          }
+        );
 
         const rawText = await res.text().catch(() => "");
         let body: {
@@ -150,7 +158,8 @@ export class IntelbrasAdapter implements ProviderAdapter {
         const userId = body.user?.id;
         if (userId !== undefined && userId !== null) {
           try {
-            const baRes = await this.fetchImpl(
+            const baRes = await fetchWithTimeout(
+              this.fetchImpl,
               `${this.baseUrl}/v2/users/${encodeURIComponent(String(userId))}/business-accounts`,
               {
                 method: "GET",
@@ -167,7 +176,8 @@ export class IntelbrasAdapter implements ProviderAdapter {
               }>;
               const firstCode = Array.isArray(baList) ? baList[0]?.code : null;
               if (firstCode) {
-                const csRes = await this.fetchImpl(
+                const csRes = await fetchWithTimeout(
+                  this.fetchImpl,
                   `${this.baseUrl}/v2/change-session`,
                   {
                     method: "POST",
@@ -217,14 +227,18 @@ export class IntelbrasAdapter implements ProviderAdapter {
 
         const execute = (token: string) =>
           this.queue.schedule(apiPath.split("?")[0], async () => {
-            const res = await this.fetchImpl(`${this.baseUrl}${apiPath}`, {
-              method: "GET",
-              headers: {
-                accept: "application/json",
-                Authorization: `Bearer ${token}`,
-                plus: this.credentials.plus,
-              },
-            });
+            const res = await fetchWithTimeout(
+              this.fetchImpl,
+              `${this.baseUrl}${apiPath}`,
+              {
+                method: "GET",
+                headers: {
+                  accept: "application/json",
+                  Authorization: `Bearer ${token}`,
+                  plus: this.credentials.plus,
+                },
+              }
+            );
             const rawText = await res.text().catch(() => "");
             let body: unknown = {};
             if (rawText) {
@@ -267,7 +281,9 @@ export class IntelbrasAdapter implements ProviderAdapter {
         baseDelayMs: this.baseBackoffMs,
         sleep: this.sleep,
         shouldRetry: (err) =>
-          err instanceof IntelbrasApiError && err.httpStatus === 429,
+          isTransientNetworkError(err) ||
+          (err instanceof IntelbrasApiError &&
+            isRetryableHttpStatus(err.httpStatus)),
       }
     );
   }
@@ -338,36 +354,31 @@ export class IntelbrasAdapter implements ProviderAdapter {
   async fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]> {
     const now = this.now();
     const today = now.toISOString().slice(0, 10);
-    const out: NormalizedReading[] = [];
 
-    for (const p of plants) {
+    return collectWithIsolation(plants, 4, async (p) => {
       const pid = encodeURIComponent(p.providerPlantId);
       const [detail, pacRecords] = await Promise.all([
-        this.getPath<unknown>(`/v2/plants/${pid}`).catch(() => ({})),
+        this.getPath<unknown>(`/v2/plants/${pid}`),
         this.getPath<unknown>(
           `/v2/plants/${pid}/records?period=day&key=pac&start_date=${today}&end_date=${today}`
         ).catch(() => ({})),
       ]);
-      out.push(mapIntelbrasReading(p.providerPlantId, detail, pacRecords, now));
-    }
-
-    return out;
+      return mapIntelbrasReading(p.providerPlantId, detail, pacRecords, now);
+    });
   }
 
   async fetchDailyEnergy(
     plants: PlantRef[],
     day: string
   ): Promise<NormalizedDailyEnergy[]> {
-    const out: NormalizedDailyEnergy[] = [];
-    for (const p of plants) {
+    return collectWithIsolation(plants, 4, async (p) => {
       const pid = encodeURIComponent(p.providerPlantId);
       const records = await this.getPath<unknown>(
         `/v2/plants/${pid}/records?period=day&key=energy_today&start_date=${encodeURIComponent(
           day
         )}&end_date=${encodeURIComponent(day)}`
       );
-      out.push(mapIntelbrasDailyEnergy(p.providerPlantId, day, records));
-    }
-    return out;
+      return mapIntelbrasDailyEnergy(p.providerPlantId, day, records);
+    });
   }
 }
