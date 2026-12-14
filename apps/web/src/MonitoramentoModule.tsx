@@ -10,6 +10,7 @@ import {
   ParamsPanel,
   type AlertParamsShape,
 } from "./components/ParamsPanel";
+import { explainAlert } from "./lib/alert-explain";
 
 /**
  * Metadata for registering this module in ApexSol's Module Gate (off by default).
@@ -192,17 +193,6 @@ function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status">) {
     priority: 4,
   };
 }
-
-const ALERT_LABELS: Record<string, string> = {
-  grid_outage: "Sem energia da Celesc",
-  low_battery_backup: "Bateria baixa no backup",
-  no_communication: "Usina sem comunicação",
-  inverter_fault: "Falha no inversor",
-  zero_generation: "Geração zero de dia",
-  regional_outage: "Queda regional",
-  string_loss: "Perda de string / MPPT",
-  string_deviation: "Desvio em entrada MPPT",
-};
 
 export function MonitoramentoModule() {
   const [token, setToken] = useState<string | null>(() =>
@@ -1830,76 +1820,161 @@ export function MonitoramentoModule() {
 
         {tab === "alertas" && (
           <section className="space-y-4">
-            <div className="flex items-center gap-2">
-              {(
-                [
-                  ["all", "Todos"],
-                  ["alta", "Críticos (Alta)"],
-                  ["media", "Médios"],
-                  ["info", "Informativos"],
-                ] as Array<[string, string]>
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  onClick={() => setAlertSeverityFilter(key)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                    alertSeverityFilter === key
-                      ? "bg-white/[0.1] text-white"
-                      : "bg-[#0F172A] text-slate-400 hover:text-slate-200 border border-white/[0.06]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    ["all", "Todos"],
+                    ["alta", "Críticos (Alta)"],
+                    ["media", "Médios"],
+                    ["info", "Informativos"],
+                  ] as Array<[string, string]>
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    onClick={() => setAlertSeverityFilter(key)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                      alertSeverityFilter === key
+                        ? "bg-white/[0.1] text-white"
+                        : "bg-[#0F172A] text-slate-400 hover:text-slate-200 border border-white/[0.06]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-xs text-slate-400 tabular-nums">
+                {filteredAlerts.length} ocorrência(s) exibida(s)
+              </span>
             </div>
+
             <div className="space-y-3">
-              {filteredAlerts.map((a) => (
-                <div
-                  key={a.id}
-                  className="p-4 rounded-2xl border border-white/[0.07] bg-[#0F172A] flex flex-wrap justify-between items-center gap-4"
-                >
-                  <div>
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`text-[11px] uppercase font-bold px-2.5 py-0.5 rounded-full ${
-                          a.severity === "alta"
-                            ? "bg-rose-500/15 text-rose-300"
-                            : "bg-amber-500/15 text-amber-300"
-                        }`}
-                      >
-                        {a.severity}
-                      </span>
-                      <span className="font-semibold text-white">
-                        {ALERT_LABELS[a.type] ?? a.type}
-                      </span>
-                      <span className="text-xs text-slate-400">
-                        • {a.plant_name ?? "Regional"} ({a.status})
-                      </span>
+              {filteredAlerts.map((a) => {
+                const exp = explainAlert(a);
+                const isResolved = a.status === "resolvido";
+                return (
+                  <div
+                    key={a.id}
+                    className={`p-5 rounded-2xl border space-y-3 transition ${
+                      isResolved
+                        ? "border-white/[0.06] bg-[#0F172A]/75 opacity-85"
+                        : a.severity === "alta"
+                          ? "border-rose-500/35 bg-[#0F172A]"
+                          : "border-amber-500/30 bg-[#0F172A]"
+                    }`}
+                  >
+                    <div className="flex flex-wrap justify-between items-start gap-4">
+                      <div className="space-y-1.5 flex-1 min-w-[260px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-[11px] uppercase font-bold px-2.5 py-0.5 rounded-full ${
+                              a.severity === "alta"
+                                ? "bg-rose-500/15 text-rose-300"
+                                : a.severity === "media"
+                                  ? "bg-amber-500/15 text-amber-300"
+                                  : "bg-sky-500/15 text-sky-300"
+                            }`}
+                          >
+                            {a.severity}
+                          </span>
+                          <span className="font-semibold text-white text-sm">
+                            {exp.title}
+                          </span>
+                          <span className="text-xs text-slate-400">
+                            • {a.plant_name ?? "Regional"}
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
+                              isResolved
+                                ? "bg-emerald-500/10 text-emerald-300"
+                                : a.status === "reconhecido"
+                                  ? "bg-sky-500/15 text-sky-300"
+                                  : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {a.status}
+                          </span>
+                        </div>
+
+                        {/* Clear PT-BR explanation */}
+                        <p className="text-xs text-slate-200 leading-relaxed">
+                          {exp.summary}
+                        </p>
+
+                        {/* Metric / context chips */}
+                        {exp.chips.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {exp.chips.map((chip) => (
+                              <span
+                                key={chip}
+                                className="text-[11px] px-2 py-0.5 rounded-md bg-white/[0.06] text-slate-300 tabular-nums"
+                              >
+                                {chip}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Affected plants list for regional outages */}
+                        {exp.affectedPlants && exp.affectedPlants.length > 0 && (
+                          <div className="text-[11px] text-slate-300 bg-[#070B14]/80 border border-white/[0.06] rounded-xl px-3 py-2">
+                            <span className="text-slate-400 font-semibold">
+                              Usinas afetadas:{" "}
+                            </span>
+                            {exp.affectedPlants.join(", ")}
+                          </div>
+                        )}
+
+                        {/* Recommended action */}
+                        <p className="text-[11px] text-emerald-300/90">
+                          <strong>O que verificar:</strong> {exp.action}
+                        </p>
+
+                        <p className="text-[11px] text-slate-500 tabular-nums pt-0.5">
+                          Aberto em{" "}
+                          {new Date(a.opened_at).toLocaleString("pt-BR")}
+                          {a.resolved_at
+                            ? ` • Resolvido em ${new Date(
+                                a.resolved_at
+                              ).toLocaleString("pt-BR")}`
+                            : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        {a.plant_id && (
+                          <button
+                            onClick={() => {
+                              setSelectedPlantId(a.plant_id);
+                            }}
+                            className="px-3 py-1.5 text-xs rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 font-medium transition"
+                          >
+                            Abrir usina →
+                          </button>
+                        )}
+                        {!isResolved && a.status === "aberto" && (
+                          <button
+                            onClick={() =>
+                              handleAlertStatus(a.id, "reconhecido")
+                            }
+                            className="px-3 py-1.5 text-xs rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-medium"
+                          >
+                            Reconhecer
+                          </button>
+                        )}
+                        {!isResolved && (
+                          <button
+                            onClick={() => handleAlertStatus(a.id, "resolvido")}
+                            className="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-medium"
+                          >
+                            Resolver
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                      Aberto em {new Date(a.opened_at).toLocaleString("pt-BR")}
-                    </p>
                   </div>
-                  {a.status !== "resolvido" && (
-                    <div className="flex gap-2">
-                      {a.status === "aberto" && (
-                        <button
-                          onClick={() => handleAlertStatus(a.id, "reconhecido")}
-                          className="px-3 py-1.5 text-xs rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-medium"
-                        >
-                          Reconhecer
-                        </button>
-                      )}
-                      <button
-                        onClick={() => handleAlertStatus(a.id, "resolvido")}
-                        className="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-medium"
-                      >
-                        Resolver
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
               {filteredAlerts.length === 0 && (
                 <div className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-10 text-center">
                   <p className="text-sm font-medium text-emerald-300">

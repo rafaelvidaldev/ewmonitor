@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { apiFetch } from "../lib/api";
+import { explainAlert } from "../lib/alert-explain";
 
 export interface MpptPoint {
   index: number;
@@ -84,17 +85,6 @@ const MPPT_COLORS = [
   "#F97316",
   "#60A5FA",
 ];
-
-const ALERT_LABELS: Record<string, string> = {
-  grid_outage: "Sem energia da Celesc",
-  low_battery_backup: "Bateria baixa no backup",
-  no_communication: "Usina sem comunicação",
-  inverter_fault: "Falha no inversor",
-  zero_generation: "Geração zero de dia",
-  regional_outage: "Queda regional",
-  string_loss: "Perda de string / MPPT",
-  string_deviation: "Desvio em entrada MPPT",
-};
 
 interface InteractiveTimeChartProps {
   title: string;
@@ -879,45 +869,55 @@ export function PlantDetailView({
               Nenhum alerta registrado para esta usina.
             </p>
           ) : (
-            <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-              {detail.alerts.map((a) => (
-                <div
-                  key={a.id}
-                  className="p-3 rounded-xl bg-[#070B14]/90 border border-white/[0.06] text-xs flex justify-between items-center gap-3"
-                >
-                  <div>
-                    <span
-                      className={`uppercase font-bold mr-2 px-2 py-0.5 rounded-full text-[10px] ${
-                        a.severity === "alta"
-                          ? "bg-rose-500/20 text-rose-300"
-                          : a.severity === "media"
-                            ? "bg-amber-500/20 text-amber-300"
-                            : "bg-sky-500/20 text-sky-300"
-                      }`}
-                    >
-                      {a.severity === "alta"
-                        ? "Crítico"
-                        : a.severity === "media"
-                          ? "Atenção"
-                          : "Info"}
-                    </span>
-                    <span className="font-semibold text-slate-100">
-                      {ALERT_LABELS[a.type] ?? a.type}
-                    </span>
-                    {a.data?.mpptIndex !== undefined && (
-                      <span className="text-slate-400 ml-1">
-                        (MPPT {String(a.data.mpptIndex)})
+            <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+              {detail.alerts.map((a) => {
+                const exp = explainAlert({
+                  ...a,
+                  plant_name: detail.plant.name,
+                  plant_city: detail.plant.city,
+                });
+                return (
+                  <div
+                    key={a.id}
+                    className="p-3.5 rounded-xl bg-[#070B14]/90 border border-white/[0.06] text-xs space-y-1.5"
+                  >
+                    <div className="flex justify-between items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`uppercase font-bold px-2 py-0.5 rounded-full text-[10px] ${
+                            a.severity === "alta"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : a.severity === "media"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : "bg-sky-500/20 text-sky-300"
+                          }`}
+                        >
+                          {a.severity === "alta"
+                            ? "Crítico"
+                            : a.severity === "media"
+                              ? "Atenção"
+                              : "Info"}
+                        </span>
+                        <span className="font-semibold text-slate-100">
+                          {exp.title}
+                        </span>
+                      </div>
+                      <span className="text-slate-400 capitalize shrink-0">
+                        {a.status}
                       </span>
-                    )}
-                    <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    </div>
+                    <p className="text-slate-300 leading-relaxed">
+                      {exp.summary}
+                    </p>
+                    <p className="text-[11px] text-emerald-300/90">
+                      <strong>O que verificar:</strong> {exp.action}
+                    </p>
+                    <div className="text-[11px] text-slate-500 tabular-nums">
                       {new Date(a.opened_at).toLocaleString("pt-BR")}
                     </div>
                   </div>
-                  <span className="text-slate-400 capitalize shrink-0">
-                    {a.status}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
