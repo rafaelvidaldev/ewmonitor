@@ -242,7 +242,7 @@ export function MonitoramentoModule() {
 
   // New credential form
   const [credProvider, setCredProvider] = useState<
-    "huawei" | "foxess" | "fronius"
+    "huawei" | "foxess" | "fronius" | "intelbras"
   >("fronius");
   const [credLabel, setCredLabel] = useState("");
   const [credBaseUrl, setCredBaseUrl] = useState(
@@ -258,6 +258,11 @@ export function MonitoramentoModule() {
   const [froniusKeyValue, setFroniusKeyValue] = useState("");
   const [froniusUserId, setFroniusUserId] = useState("");
   const [froniusPassword, setFroniusPassword] = useState("");
+  const [intelbrasBaseUrl, setIntelbrasBaseUrl] = useState(
+    "https://ens-server.intelbras.com.br/api"
+  );
+  const [intelbrasEmail, setIntelbrasEmail] = useState("");
+  const [intelbrasPlus, setIntelbrasPlus] = useState("");
 
   const loadAll = useCallback(async (authToken: string) => {
     try {
@@ -469,12 +474,14 @@ export function MonitoramentoModule() {
           ? { userName: huaweiUser, systemCode: huaweiCode }
           : credProvider === "foxess"
             ? { apiKey: foxApiKey }
-            : {
-                accessKeyId: froniusKeyId,
-                accessKeyValue: froniusKeyValue,
-                ...(froniusUserId.trim() ? { userId: froniusUserId.trim() } : {}),
-                ...(froniusPassword ? { password: froniusPassword } : {}),
-              };
+            : credProvider === "intelbras"
+              ? { email: intelbrasEmail.trim(), plus: intelbrasPlus.trim() }
+              : {
+                  accessKeyId: froniusKeyId,
+                  accessKeyValue: froniusKeyValue,
+                  ...(froniusUserId.trim() ? { userId: froniusUserId.trim() } : {}),
+                  ...(froniusPassword ? { password: froniusPassword } : {}),
+                };
 
       await apiFetch("/api/integrations/credentials", {
         method: "POST",
@@ -488,7 +495,9 @@ export function MonitoramentoModule() {
               ? credBaseUrl
               : credProvider === "foxess"
                 ? "https://www.foxesscloud.com"
-                : froniusBaseUrl,
+                : credProvider === "intelbras"
+                  ? intelbrasBaseUrl
+                  : froniusBaseUrl,
           credentials,
         }),
       });
@@ -500,6 +509,8 @@ export function MonitoramentoModule() {
       setFroniusKeyValue("");
       setFroniusUserId("");
       setFroniusPassword("");
+      setIntelbrasEmail("");
+      setIntelbrasPlus("");
       setStatusMessage("Credencial salva com segurança no cofre do servidor.");
       await loadAll(token);
     } catch (err) {
@@ -1175,6 +1186,7 @@ export function MonitoramentoModule() {
                   <option value="all">Todas as marcas</option>
                   <option value="fronius">Fronius Solar.web</option>
                   <option value="foxess">Fox ESS</option>
+                  <option value="intelbras">Intelbras Solar Plus</option>
                   <option value="huawei">Huawei</option>
                 </select>
                 <select
@@ -1530,14 +1542,19 @@ export function MonitoramentoModule() {
                       value={credProvider}
                       onChange={(e) =>
                         setCredProvider(
-                          e.target.value as "huawei" | "foxess" | "fronius"
+                          e.target.value as
+                            | "huawei"
+                            | "foxess"
+                            | "fronius"
+                            | "intelbras"
                         )
                       }
                       className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
                     >
-                      <option value="huawei">Huawei FusionSolar</option>
-                      <option value="foxess">Fox ESS (FoxCloud)</option>
                       <option value="fronius">Fronius Solar.web (SWQAPI)</option>
+                      <option value="foxess">Fox ESS (FoxCloud)</option>
+                      <option value="intelbras">Intelbras Solar Plus</option>
+                      <option value="huawei">Huawei FusionSolar</option>
                     </select>
                   </label>
                   <label className="text-xs">
@@ -1606,6 +1623,58 @@ export function MonitoramentoModule() {
                       className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
                     />
                   </label>
+                ) : credProvider === "intelbras" ? (
+                  <>
+                    <label className="block text-xs">
+                      <span className="text-slate-300 font-medium">
+                        Base URL Solar Plus
+                      </span>
+                      <input
+                        required
+                        value={intelbrasBaseUrl}
+                        onChange={(e) => setIntelbrasBaseUrl(e.target.value)}
+                        className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="text-xs">
+                        <span className="text-slate-300 font-medium">
+                          E-mail da conta Solar Plus
+                        </span>
+                        <input
+                          type="email"
+                          required
+                          value={intelbrasEmail}
+                          onChange={(e) => setIntelbrasEmail(e.target.value)}
+                          placeholder="conta@empresa.com.br"
+                          className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                      <label className="text-xs">
+                        <span className="text-slate-300 font-medium">
+                          Token "plus" (portal Solar Plus)
+                        </span>
+                        <input
+                          type="password"
+                          required
+                          value={intelbrasPlus}
+                          onChange={(e) => setIntelbrasPlus(e.target.value)}
+                          placeholder="Cabeçalho plus"
+                          className="mt-1.5 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Como obter o token: entre em{" "}
+                      <span className="text-slate-200">
+                        solarplus.intelbras.com.br
+                      </span>
+                      , abra F12 → Rede (Network), clique em qualquer requisição
+                      para <span className="font-mono">ens-server.intelbras.com.br</span>{" "}
+                      e copie o valor do cabeçalho{" "}
+                      <span className="font-mono text-emerald-300">plus</span>.
+                    </p>
+                  </>
                 ) : (
                   <>
                     <label className="block text-xs">

@@ -95,3 +95,26 @@ export function explainFroniusError(params: {
   }
   return `Erro ao comunicar com a Fronius Solar.web ${tech}${rawMessage ? `: ${rawMessage}` : "."}`;
 }
+
+export function explainIntelbrasError(params: {
+  endpoint: string;
+  httpStatus?: number;
+  rawMessage?: string;
+}): string {
+  const { endpoint, httpStatus, rawMessage } = params;
+  const tech = `(${endpoint}, HTTP ${httpStatus ?? "?"})`;
+
+  if (httpStatus === 401 || httpStatus === 403) {
+    return `E-mail ou token "plus" da Intelbras Solar Plus inválido ou expirado ${tech}. Faça login em https://solarplus.intelbras.com.br/, copie o cabeçalho "plus" atualizado e salve novamente na integração.`;
+  }
+  if (httpStatus === 404) {
+    return `Endpoint ou usina não encontrada na Intelbras Solar Plus ${tech}. Verifique se a Base URL está como https://ens-server.intelbras.com.br/api.`;
+  }
+  if (httpStatus === 429) {
+    return `Limite de requisições da Intelbras Solar Plus atingido ${tech}. Aguarde alguns minutos.`;
+  }
+  if (httpStatus !== undefined && httpStatus >= 500) {
+    return `Servidor da Intelbras Solar Plus temporariamente indisponível ${tech}. Tente novamente em alguns minutos.`;
+  }
+  return `Erro ao comunicar com a Intelbras Solar Plus ${tech}${rawMessage ? `: ${rawMessage}` : "."}`;
+}

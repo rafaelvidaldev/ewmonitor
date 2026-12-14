@@ -3,6 +3,7 @@ import type { ProviderKind } from "../domain/types.js";
 import { FoxEssAdapter } from "../providers/foxess.js";
 import { FroniusAdapter } from "../providers/fronius.js";
 import { HuaweiAdapter } from "../providers/huawei.js";
+import { IntelbrasAdapter } from "../providers/intelbras.js";
 
 export interface ProviderAccountRecord {
   id: string;
@@ -69,6 +70,21 @@ export function createProviderAdapter(
       return new FroniusAdapter({
         baseUrl: account.base_url ?? undefined,
         credentials: { accessKeyId, accessKeyValue, userId, password },
+        fetch: fetchImpl,
+      });
+    }
+
+    case "intelbras": {
+      const email = String(decryptedCreds.email ?? "").trim();
+      const plus = String(decryptedCreds.plus ?? "").trim();
+      if (!email || !plus) {
+        throw new Error(
+          "Credenciais Intelbras Solar Plus exigem e-mail e token 'plus'."
+        );
+      }
+      return new IntelbrasAdapter({
+        baseUrl: account.base_url ?? undefined,
+        credentials: { email, plus },
         fetch: fetchImpl,
       });
     }

@@ -1,4 +1,4 @@
-export type ProviderKind = "huawei" | "foxess" | "fronius" | "hoymiles";
+export type ProviderKind = "huawei" | "foxess" | "fronius" | "hoymiles" | "intelbras";
 
 export type GridStatus = "on" | "off" | "unknown";
 
