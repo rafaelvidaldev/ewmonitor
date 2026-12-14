@@ -23,7 +23,7 @@ describe("FroniusAdapter (Solar.web Query API)", () => {
               {
                 pvSystemId: "pv-uuid-1",
                 name: "Usina Fronius Videira",
-                peakPower: 10.5,
+                peakPower: 10500,
                 address: { city: "Videira" },
                 timeZone: "America/Sao_Paulo",
               },

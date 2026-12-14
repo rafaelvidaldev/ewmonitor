@@ -104,10 +104,14 @@ function channelToKwh(ch: FroniusChannel | undefined): number | null {
 }
 
 export function mapFroniusPvSystemToPlantRef(raw: FroniusPvSystemRaw): PlantRef {
+  // Fronius SWQAPI returns peakPower in Watts-peak (Wp), e.g. 102600 -> 102.6 kWp
+  const rawPeak = toFiniteNumber(raw.peakPower);
+  const kwp = rawPeak !== null ? Number((rawPeak / 1000).toFixed(3)) : null;
+
   return {
     providerPlantId: raw.pvSystemId,
     name: raw.name?.trim() || raw.pvSystemId,
-    kwp: toFiniteNumber(raw.peakPower),
+    kwp,
     city: raw.address?.city?.trim() || null,
     lat: toFiniteNumber(raw.gpsData?.latitude),
     lng: toFiniteNumber(raw.gpsData?.longitude),
