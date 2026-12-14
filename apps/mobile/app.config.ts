@@ -25,7 +25,8 @@ const config: ExpoConfig = {
   },
   plugins: ["expo-router", "expo-notifications", "expo-secure-store"],
   extra: {
-    apiUrl: process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:3000",
+    apiUrl:
+      process.env.EXPO_PUBLIC_API_URL ?? "https://ewmonitor-nu.vercel.app",
     brand: {
       name: BRAND_NAME,
       primaryColor: PRIMARY_COLOR,

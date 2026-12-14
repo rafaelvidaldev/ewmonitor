@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -8,36 +9,38 @@ import {
   View,
 } from "react-native";
 import { EnergyFlow2D } from "../../components/EnergyFlow2D";
-import { mobileFetch } from "../../lib/api";
 import { BRAND } from "../../lib/brand";
+import { useSelectedPlant, type MobilePlant } from "../../lib/plant-context";
 
-interface MobilePlant {
-  id: string;
-  name: string;
-  has_battery: boolean;
-  pv_w: string | null;
-  load_w: string | null;
-  grid_w: string | null;
-  battery_w: string | null;
-  battery_soc: string | null;
-  grid_status: "on" | "off" | "unknown" | null;
-  work_mode: "normal" | "backup" | "offline" | "fault" | "unknown" | null;
-  today_kwh: string | null;
-  last_ts: string | null;
+function formatUpdatedAgo(iso: string | null): string {
+  if (!iso) return "Aguardando primeira leitura";
+  const diffMin = Math.max(
+    0,
+    Math.round((Date.now() - new Date(iso).getTime()) / 60_000)
+  );
+  if (diffMin < 1) return "Atualizado agora";
+  if (diffMin < 60) return `Atualizado há ${diffMin} min`;
+  const hours = Math.floor(diffMin / 60);
+  if (hours < 24) return `Atualizado há ${hours}h`;
+  return `Atualizado há ${Math.floor(hours / 24)}d`;
 }
 
 function getFriendlyStatus(plant: MobilePlant): {
+  emoji: string;
   title: string;
   subtitle: string;
   bg: string;
   border: string;
 } {
   if (plant.work_mode === "backup" || plant.grid_status === "off") {
-    const soc = plant.battery_soc ? `${Math.round(Number(plant.battery_soc))}%` : "";
+    const soc = plant.battery_soc
+      ? `${Math.round(Number(plant.battery_soc))}%`
+      : "";
     return {
+      emoji: "🔋",
       title: "Sem energia da Celesc",
       subtitle: soc
-        ? `Sua casa está na bateria (${soc}).`
+        ? `Sua casa está operando na bateria (${soc}).`
         : "Sua casa está operando na bateria.",
       bg: "#451A03",
       border: "#F59E0B",
@@ -45,66 +48,77 @@ function getFriendlyStatus(plant: MobilePlant): {
   }
   if (plant.work_mode === "fault") {
     return {
-      title: "Falha detectada",
-      subtitle: "Nossa equipe já foi avisada. Você pode falar conosco nos Alertas.",
+      emoji: "⚠️",
+      title: "Atenção na usina",
+      subtitle:
+        "Identificamos uma falha no inversor. Nossa equipe já foi avisada.",
       bg: "#450A0A",
       border: "#EF4444",
     };
   }
   if (!plant.last_ts || plant.work_mode === "offline") {
     return {
+      emoji: "📡",
       title: "Usina sem comunicação",
-      subtitle: "Verifique se a internet do local está funcionando.",
+      subtitle: "Verifique se a internet (Wi-Fi) do local está ligada.",
       bg: "#1E293B",
       border: "#94A3B8",
     };
   }
+  if ((plant.open_alert_count ?? 0) > 0) {
+    return {
+      emoji: "🔔",
+      title: "Usina funcionando com aviso",
+      subtitle:
+        "Veja a aba Alertas para conferir os detalhes do acompanhamento.",
+      bg: "#422006",
+      border: "#F59E0B",
+    };
+  }
   return {
+    emoji: "✅",
     title: "Tudo certo",
-    subtitle: "Energia da Celesc normal e sua usina funcionando.",
+    subtitle: "Energia da Celesc normal e sua usina funcionando bem.",
     bg: "#064E3B",
     border: "#10B981",
   };
 }
 
 export default function HomeScreen() {
-  const [plants, setPlants] = useState<MobilePlant[]>([]);
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  const {
+    plants,
+    selectedPlant: plant,
+    selectedIdx,
+    setSelectedIdx,
+    loading,
+    reloadPlants,
+  } = useSelectedPlant();
   const [refreshing, setRefreshing] = useState(false);
-
-  const loadPlants = useCallback(async () => {
-    try {
-      const res = await mobileFetch<{ plants: MobilePlant[] }>("/api/plants");
-      setPlants(res.plants);
-    } catch {
-      // handled gracefully on UI
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadPlants();
-    const timer = setInterval(() => void loadPlants(), 15_000);
-    return () => clearInterval(timer);
-  }, [loadPlants]);
 
   async function onRefresh() {
     setRefreshing(true);
-    await loadPlants();
+    await reloadPlants();
     setRefreshing(false);
   }
-
-  const plant = plants[selectedIdx] ?? null;
 
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: BRAND.backgroundColor }]}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#10B981" />
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          tintColor={BRAND.primaryColor}
+        />
       }
     >
       {plants.length > 1 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.selector}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.selector}
+        >
           {plants.map((p, idx) => (
             <Pressable
               key={p.id}
@@ -127,16 +141,41 @@ export default function HomeScreen() {
         </ScrollView>
       )}
 
-      {!plant ? (
+      {loading && !plant ? (
+        <View style={styles.emptyCard}>
+          <Text style={styles.emptyTitle}>Carregando sua usina...</Text>
+          <Text style={styles.emptyText}>
+            Buscando os dados mais recentes de geração solar.
+          </Text>
+        </View>
+      ) : !plant ? (
         <View style={styles.emptyCard}>
           <Text style={styles.emptyTitle}>Nenhuma usina vinculada</Text>
           <Text style={styles.emptyText}>
             Peça à equipe da {BRAND.name} para vincular sua usina à sua conta.
           </Text>
+          <Pressable
+            onPress={() =>
+              Linking.openURL(
+                `https://wa.me/${BRAND.whatsappNumber}?text=${encodeURIComponent(
+                  `Olá! Criei meu acesso no aplicativo ${BRAND.name} e preciso vincular minha usina.`
+                )}`
+              )
+            }
+            style={styles.waBtn}
+          >
+            <Text style={styles.waBtnText}>Falar com a {BRAND.name}</Text>
+          </Pressable>
         </View>
       ) : (
         <>
-          <Text style={styles.plantTitle}>{plant.name}</Text>
+          <View style={styles.headerBlock}>
+            <Text style={styles.plantTitle}>{plant.name}</Text>
+            <Text style={styles.updatedText}>
+              {formatUpdatedAgo(plant.last_ts)}
+              {plant.kwp ? ` • ${Number(plant.kwp).toFixed(1)} kWp` : ""}
+            </Text>
+          </View>
 
           {(() => {
             const st = getFriendlyStatus(plant);
@@ -147,7 +186,9 @@ export default function HomeScreen() {
                   { backgroundColor: st.bg, borderColor: st.border },
                 ]}
               >
-                <Text style={styles.statusTitle}>{st.title}</Text>
+                <Text style={styles.statusTitle}>
+                  {st.emoji} {st.title}
+                </Text>
                 <Text style={styles.statusSubtitle}>{st.subtitle}</Text>
               </View>
             );
@@ -169,11 +210,24 @@ export default function HomeScreen() {
             hasBattery={plant.has_battery}
           />
 
-          <View style={styles.kpiCard}>
-            <Text style={styles.kpiLabel}>Energia gerada hoje</Text>
-            <Text style={styles.kpiValue}>
-              {plant.today_kwh ? Number(plant.today_kwh).toFixed(1) : "0.0"} kWh
-            </Text>
+          <View style={styles.kpiRow}>
+            <View style={styles.kpiCard}>
+              <Text style={styles.kpiLabel}>Gerado hoje</Text>
+              <Text style={styles.kpiValue}>
+                {plant.today_kwh ? Number(plant.today_kwh).toFixed(1) : "0.0"}
+              </Text>
+              <Text style={styles.kpiUnit}>kWh</Text>
+            </View>
+
+            <View style={styles.kpiCard}>
+              <Text style={styles.kpiLabel}>Gerado no mês</Text>
+              <Text style={[styles.kpiValue, { color: "#38BDF8" }]}>
+                {plant.month_kwh
+                  ? Number(plant.month_kwh).toFixed(0)
+                  : "—"}
+              </Text>
+              <Text style={styles.kpiUnit}>kWh</Text>
+            </View>
           </View>
         </>
       )}
@@ -183,7 +237,7 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: 18, gap: 16 },
+  content: { padding: 18, gap: 16, paddingBottom: 32 },
   selector: { marginBottom: 4 },
   chip: {
     paddingHorizontal: 16,
@@ -193,28 +247,47 @@ const styles = StyleSheet.create({
     marginRight: 10,
   },
   chipText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
-  plantTitle: { color: "#FFFFFF", fontSize: 24, fontWeight: "800" },
+  headerBlock: { gap: 4 },
+  plantTitle: { color: "#FFFFFF", fontSize: 25, fontWeight: "800" },
+  updatedText: { color: "#94A3B8", fontSize: 14, fontWeight: "600" },
   statusCard: {
-    borderRadius: 20,
+    borderRadius: 22,
     padding: 20,
     borderWidth: 2,
   },
-  statusTitle: { color: "#FFFFFF", fontSize: 24, fontWeight: "800" },
-  statusSubtitle: { color: "#E2E8F0", fontSize: 17, marginTop: 6 },
+  statusTitle: { color: "#FFFFFF", fontSize: 23, fontWeight: "800" },
+  statusSubtitle: {
+    color: "#E2E8F0",
+    fontSize: 17,
+    marginTop: 6,
+    lineHeight: 23,
+  },
+  kpiRow: { flexDirection: "row", gap: 12 },
   kpiCard: {
+    flex: 1,
     backgroundColor: "#111C30",
     borderRadius: 20,
-    padding: 20,
+    padding: 18,
     borderWidth: 1,
     borderColor: "#1E293B",
   },
-  kpiLabel: { color: "#94A3B8", fontSize: 16, fontWeight: "600" },
-  kpiValue: { color: "#10B981", fontSize: 34, fontWeight: "800", marginTop: 4 },
+  kpiLabel: { color: "#94A3B8", fontSize: 15, fontWeight: "600" },
+  kpiValue: { color: "#10B981", fontSize: 32, fontWeight: "800", marginTop: 4 },
+  kpiUnit: { color: "#64748B", fontSize: 14, fontWeight: "700" },
   emptyCard: {
     backgroundColor: "#111C30",
-    borderRadius: 20,
+    borderRadius: 22,
     padding: 24,
+    gap: 10,
   },
-  emptyTitle: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
-  emptyText: { color: "#94A3B8", fontSize: 16, marginTop: 8 },
+  emptyTitle: { color: "#FFFFFF", fontSize: 22, fontWeight: "800" },
+  emptyText: { color: "#94A3B8", fontSize: 16, lineHeight: 22 },
+  waBtn: {
+    backgroundColor: "#16A34A",
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: "center",
+    marginTop: 6,
+  },
+  waBtnText: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
 });

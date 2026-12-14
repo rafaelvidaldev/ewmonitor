@@ -17,9 +17,20 @@ const ALERT_TYPES = [
   { type: "grid_outage", label: "Falta de energia da Celesc" },
   { type: "low_battery_backup", label: "Bateria baixa no backup" },
   { type: "no_communication", label: "Usina sem comunicação" },
-  { type: "inverter_fault", label: "Falha no inversor" },
+  { type: "inverter_fault", label: "Atenção no inversor" },
   { type: "zero_generation", label: "Sem geração solar de dia" },
 ];
+
+function formatHour(h: number): string {
+  const norm = ((h % 24) + 24) % 24;
+  return `${String(norm).padStart(2, "0")}:00`;
+}
+
+function parseHour(str: string | null | undefined, fallback: number): number {
+  if (!str) return fallback;
+  const h = Number(str.split(":")[0]);
+  return Number.isFinite(h) ? ((h % 24) + 24) % 24 : fallback;
+}
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -30,10 +41,18 @@ export default function SettingsScreen() {
     inverter_fault: true,
     zero_generation: true,
   });
+  const [quietStartHour, setQuietStartHour] = useState(22);
+  const [quietEndHour, setQuietEndHour] = useState(7);
+  const [savedFeedback, setSavedFeedback] = useState(false);
 
   useEffect(() => {
     mobileFetch<{
-      settings: Array<{ type: string; enabled: boolean }>;
+      settings: Array<{
+        type: string;
+        enabled: boolean;
+        quiet_start: string | null;
+        quiet_end: string | null;
+      }>;
     }>("/api/alert-settings")
       .then((res) => {
         if (res.settings.length === 0) return;
@@ -44,22 +63,59 @@ export default function SettingsScreen() {
           }
           return next;
         });
+        const firstWithQuiet = res.settings.find(
+          (s) => s.quiet_start && s.quiet_end
+        );
+        if (firstWithQuiet) {
+          setQuietStartHour(parseHour(firstWithQuiet.quiet_start, 22));
+          setQuietEndHour(parseHour(firstWithQuiet.quiet_end, 7));
+        }
       })
       .catch(() => undefined);
   }, []);
 
-  async function toggleType(type: string, value: boolean) {
-    setEnabledMap((prev) => ({ ...prev, [type]: value }));
+  async function saveAllSettings(
+    nextMap: Record<string, boolean>,
+    startH: number,
+    endH: number
+  ) {
+    const quiet_start = formatHour(startH);
+    const quiet_end = formatHour(endH);
     await mobileFetch("/api/alert-settings", {
       method: "PUT",
       body: JSON.stringify({
-        settings: [{ type, enabled: value, quiet_start: "22:00", quiet_end: "07:00" }],
+        settings: ALERT_TYPES.map((t) => ({
+          type: t.type,
+          enabled: nextMap[t.type] ?? true,
+          quiet_start,
+          quiet_end,
+        })),
       }),
     }).catch(() => undefined);
+    setSavedFeedback(true);
+    setTimeout(() => setSavedFeedback(false), 1800);
+  }
+
+  function toggleType(type: string, value: boolean) {
+    const next = { ...enabledMap, [type]: value };
+    setEnabledMap(next);
+    void saveAllSettings(next, quietStartHour, quietEndHour);
+  }
+
+  function adjustQuietStart(delta: number) {
+    const next = (((quietStartHour + delta) % 24) + 24) % 24;
+    setQuietStartHour(next);
+    void saveAllSettings(enabledMap, next, quietEndHour);
+  }
+
+  function adjustQuietEnd(delta: number) {
+    const next = (((quietEndHour + delta) % 24) + 24) % 24;
+    setQuietEndHour(next);
+    void saveAllSettings(enabledMap, quietStartHour, next);
   }
 
   async function handleSignOut() {
-    await setStoredToken(null);
+    await setStoredToken(null, null);
     router.replace("/login");
   }
 
@@ -88,20 +144,72 @@ export default function SettingsScreen() {
       contentContainerStyle={styles.content}
     >
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Avisos no celular</Text>
+        <View style={styles.cardHeader}>
+          <Text style={styles.cardTitle}>Avisos no celular</Text>
+          {savedFeedback && <Text style={styles.savedBadge}>Salvo ✓</Text>}
+        </View>
         <Text style={styles.hint}>
-          Alertas urgentes (como falta de energia da Celesc) sempre tocam, mesmo à noite.
+          Alertas urgentes (como falta de energia da Celesc) sempre tocam, mesmo
+          no horário de silêncio.
         </Text>
         {ALERT_TYPES.map((item) => (
           <View key={item.type} style={styles.row}>
             <Text style={styles.rowLabel}>{item.label}</Text>
             <Switch
               value={enabledMap[item.type] ?? true}
-              onValueChange={(v) => void toggleType(item.type, v)}
+              onValueChange={(v) => toggleType(item.type, v)}
               trackColor={{ false: "#334155", true: BRAND.primaryColor }}
             />
           </View>
         ))}
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Horário de silêncio</Text>
+        <Text style={styles.hint}>
+          Avisos comuns ficam silenciados nesse intervalo para não atrapalhar
+          seu descanso.
+        </Text>
+
+        <View style={styles.quietRow}>
+          <View style={styles.quietBox}>
+            <Text style={styles.quietLabel}>Início</Text>
+            <View style={styles.stepper}>
+              <Pressable
+                onPress={() => adjustQuietStart(-1)}
+                style={styles.stepBtn}
+              >
+                <Text style={styles.stepBtnText}>−</Text>
+              </Pressable>
+              <Text style={styles.quietTime}>{formatHour(quietStartHour)}</Text>
+              <Pressable
+                onPress={() => adjustQuietStart(1)}
+                style={styles.stepBtn}
+              >
+                <Text style={styles.stepBtnText}>+</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          <View style={styles.quietBox}>
+            <Text style={styles.quietLabel}>Fim</Text>
+            <View style={styles.stepper}>
+              <Pressable
+                onPress={() => adjustQuietEnd(-1)}
+                style={styles.stepBtn}
+              >
+                <Text style={styles.stepBtnText}>−</Text>
+              </Pressable>
+              <Text style={styles.quietTime}>{formatHour(quietEndHour)}</Text>
+              <Pressable
+                onPress={() => adjustQuietEnd(1)}
+                style={styles.stepBtn}
+              >
+                <Text style={styles.stepBtnText}>+</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
       </View>
 
       <View style={styles.card}>
@@ -115,7 +223,9 @@ export default function SettingsScreen() {
         <Pressable onPress={() => Linking.openURL(BRAND.developerWhatsapp)}>
           <Text style={styles.link}>WhatsApp: +55 (49) 99928-1878</Text>
         </Pressable>
-        <Pressable onPress={() => Linking.openURL(`mailto:${BRAND.developerEmail}`)}>
+        <Pressable
+          onPress={() => Linking.openURL(`mailto:${BRAND.developerEmail}`)}
+        >
           <Text style={styles.link}>E-mail / LGPD: {BRAND.developerEmail}</Text>
         </Pressable>
       </View>
@@ -133,17 +243,23 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: 18, gap: 16 },
+  content: { padding: 18, gap: 16, paddingBottom: 36 },
   card: {
     backgroundColor: "#111C30",
-    borderRadius: 18,
+    borderRadius: 20,
     padding: 18,
     gap: 12,
     borderWidth: 1,
     borderColor: "#1E293B",
   },
+  cardHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
   cardTitle: { color: "#FFFFFF", fontSize: 19, fontWeight: "800" },
-  hint: { color: "#94A3B8", fontSize: 14 },
+  savedBadge: { color: "#10B981", fontSize: 13, fontWeight: "800" },
+  hint: { color: "#94A3B8", fontSize: 14, lineHeight: 20 },
   row: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -151,6 +267,29 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   rowLabel: { color: "#E2E8F0", fontSize: 16, flex: 1, paddingRight: 10 },
+  quietRow: { flexDirection: "row", gap: 12 },
+  quietBox: {
+    flex: 1,
+    backgroundColor: "#0B1220",
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    alignItems: "center",
+    gap: 8,
+  },
+  quietLabel: { color: "#94A3B8", fontSize: 13, fontWeight: "700" },
+  stepper: { flexDirection: "row", alignItems: "center", gap: 10 },
+  stepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: "#1E293B",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepBtnText: { color: "#FFFFFF", fontSize: 20, fontWeight: "800" },
+  quietTime: { color: "#FFFFFF", fontSize: 18, fontWeight: "800" },
   aboutText: { color: "#CBD5E1", fontSize: 15, fontWeight: "600" },
   link: { color: "#38BDF8", fontSize: 15, textDecorationLine: "underline" },
   logoutBtn: {

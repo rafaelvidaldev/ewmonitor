@@ -88,7 +88,7 @@ function setCorsHeaders(res: http.ServerResponse, origin?: string): void {
   );
   res.setHeader(
     "access-control-allow-headers",
-    "content-type, authorization, x-cron-secret"
+    "content-type, authorization, x-cron-secret, x-neon-session"
   );
 }
 
@@ -210,11 +210,13 @@ export async function handleRequest(
 
       if (method === "POST" && url.pathname === "/auth/sign-in") {
         const body = await readJsonBody(req);
+        const authOrigin =
+          origin ?? process.env.APP_ORIGIN ?? "https://ewmonitor-nu.vercel.app";
         const signInRes = await fetch(`${authBaseUrl}/sign-in/email`, {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            origin: origin ?? `http://127.0.0.1:${PORT}`,
+            origin: authOrigin,
           },
           body: JSON.stringify({
             email: String(body.email ?? ""),
@@ -239,46 +241,54 @@ export async function handleRequest(
           .join("; ");
 
         let token: string | null = null;
+        let sessionToken: string | null = null;
         if (cookies) {
           const tokRes = await fetch(`${authBaseUrl}/token`, {
             method: "GET",
             headers: {
               cookie: cookies,
-              origin: origin ?? `http://127.0.0.1:${PORT}`,
+              origin: authOrigin,
             },
           });
           if (tokRes.ok) {
             const tokJson = (await tokRes.json()) as { token?: string };
             token = tokJson.token ?? null;
           }
-          // Store Neon Auth session cookies in an HttpOnly cookie so /auth/refresh
-          // can silently mint fresh 15-min JWTs without forcing re-login.
-          const encoded = Buffer.from(cookies, "utf8").toString("base64url");
+          // Store Neon Auth session cookies in an HttpOnly cookie (web) and return
+          // sessionToken for native mobile SecureStore so /auth/refresh works seamlessly.
+          sessionToken = Buffer.from(cookies, "utf8").toString("base64url");
           res.setHeader(
             "set-cookie",
-            `ew_neon_session=${encoded}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${
+            `ew_neon_session=${sessionToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${
               isHttps ? "; Secure" : ""
             }`
           );
         }
 
-        sendJson(res, 200, { data: signInJson, token }, origin);
+        sendJson(res, 200, { data: signInJson, token, sessionToken }, origin);
         return;
       }
 
       if (method === "POST" && url.pathname === "/auth/refresh") {
         const rawCookie = req.headers.cookie ?? "";
-        const match = /(?:^|;\s*)ew_neon_session=([^;]+)/.exec(rawCookie);
-        if (!match) {
+        const cookieMatch = /(?:^|;\s*)ew_neon_session=([^;]+)/.exec(rawCookie);
+        const headerSession =
+          typeof req.headers["x-neon-session"] === "string"
+            ? req.headers["x-neon-session"].trim()
+            : "";
+        const encoded = cookieMatch?.[1] ?? headerSession;
+        if (!encoded) {
           sendJson(res, 401, { error: "Session expired" }, origin);
           return;
         }
-        const neonCookies = Buffer.from(match[1], "base64url").toString("utf8");
+        const authOrigin =
+          origin ?? process.env.APP_ORIGIN ?? "https://ewmonitor-nu.vercel.app";
+        const neonCookies = Buffer.from(encoded, "base64url").toString("utf8");
         const tokRes = await fetch(`${authBaseUrl}/token`, {
           method: "GET",
           headers: {
             cookie: neonCookies,
-            origin: origin ?? `http://127.0.0.1:${PORT}`,
+            origin: authOrigin,
           },
         });
         if (!tokRes.ok) {
