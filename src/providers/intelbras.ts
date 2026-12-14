@@ -50,13 +50,13 @@ export class IntelbrasApiError extends Error {
 }
 
 /**
- * Intelbras Solar Plus adapter (`https://ens-server.intelbras.com.br/api/`).
- * Ported directly from verified endpoints in `solar-plus-intelbras` (PyPI 0.1.4):
- * - POST /login (body: { email }, header: plus) -> accessToken.accessJWT + exp
- * - GET /plants
- * - GET /plants/:id
- * - GET /plants/:id/inverters?limit=20&page=1
- * - GET /plants/:id/records?period=day&key=pac|energy_today&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD
+ * Intelbras Solar Plus adapter (`https://ens-server.intelbras.com.br/api`).
+ * Supports BOTH end-user accounts and Business / Integrator accounts:
+ * 1. POST /login (body: { email }, header: plus) -> accessToken.accessJWT + user.id
+ * 2. GET /v2/users/:userId/business-accounts -> if business account exists,
+ *    POST /v2/change-session { code } to elevate JWT to Business Account scope!
+ * 3. GET /v2/plants?limit=50&page=1 (paginated `rows`)
+ * 4. GET /v2/plants/:id, /v2/plants/:id/inverters, /v2/plants/:id/records
  */
 export class IntelbrasAdapter implements ProviderAdapter {
   readonly provider = "intelbras" as const;
@@ -75,10 +75,11 @@ export class IntelbrasAdapter implements ProviderAdapter {
   private loginInFlight: Promise<string> | null = null;
 
   constructor(options: IntelbrasAdapterOptions) {
-    this.baseUrl = (options.baseUrl?.trim() || INTELBRAS_DEFAULT_BASE_URL).replace(
-      /\/+$/,
-      ""
-    );
+    // Normalize base URL to end at `/api` (strips trailing `/v2` if user pasted it)
+    const rawBase = (
+      options.baseUrl?.trim() || INTELBRAS_DEFAULT_BASE_URL
+    ).replace(/\/+$/, "");
+    this.baseUrl = rawBase.replace(/\/v2$/i, "");
     this.credentials = {
       email: options.credentials.email.trim(),
       plus: options.credentials.plus.trim(),
@@ -96,7 +97,11 @@ export class IntelbrasAdapter implements ProviderAdapter {
   }
 
   private async ensureJwt(force = false): Promise<string> {
-    if (!force && this.jwtToken && this.now().getTime() < this.jwtExpiresAtMs - 30_000) {
+    if (
+      !force &&
+      this.jwtToken &&
+      this.now().getTime() < this.jwtExpiresAtMs - 30_000
+    ) {
       return this.jwtToken;
     }
     if (this.loginInFlight) return this.loginInFlight;
@@ -116,6 +121,7 @@ export class IntelbrasAdapter implements ProviderAdapter {
         const rawText = await res.text().catch(() => "");
         let body: {
           accessToken?: { accessJWT?: string; exp?: number };
+          user?: { id?: number | string };
           message?: string;
           error?: string;
         } = {};
@@ -127,7 +133,8 @@ export class IntelbrasAdapter implements ProviderAdapter {
           }
         }
 
-        const jwt = body.accessToken?.accessJWT;
+        let jwt = body.accessToken?.accessJWT;
+        let exp = body.accessToken?.exp;
         if (!res.ok || !jwt) {
           throw new IntelbrasApiError(
             explainIntelbrasError({
@@ -139,10 +146,60 @@ export class IntelbrasAdapter implements ProviderAdapter {
           );
         }
 
+        // If this user belongs to a Business Account (integrator), elevate session via /v2/change-session
+        const userId = body.user?.id;
+        if (userId !== undefined && userId !== null) {
+          try {
+            const baRes = await this.fetchImpl(
+              `${this.baseUrl}/v2/users/${encodeURIComponent(String(userId))}/business-accounts`,
+              {
+                method: "GET",
+                headers: {
+                  accept: "application/json",
+                  Authorization: `Bearer ${jwt}`,
+                  plus: this.credentials.plus,
+                },
+              }
+            );
+            if (baRes.ok) {
+              const baList = (await baRes.json().catch(() => [])) as Array<{
+                code?: string;
+              }>;
+              const firstCode = Array.isArray(baList) ? baList[0]?.code : null;
+              if (firstCode) {
+                const csRes = await this.fetchImpl(
+                  `${this.baseUrl}/v2/change-session`,
+                  {
+                    method: "POST",
+                    headers: {
+                      "content-type": "application/json",
+                      accept: "application/json",
+                      Authorization: `Bearer ${jwt}`,
+                      plus: this.credentials.plus,
+                    },
+                    body: JSON.stringify({ code: String(firstCode) }),
+                  }
+                );
+                if (csRes.ok) {
+                  const csBody = (await csRes.json().catch(() => ({}))) as {
+                    accessToken?: { accessJWT?: string; exp?: number };
+                  };
+                  if (csBody.accessToken?.accessJWT) {
+                    jwt = csBody.accessToken.accessJWT;
+                    exp = csBody.accessToken.exp ?? exp;
+                  }
+                }
+              }
+            }
+          } catch {
+            // Keep base user JWT if business-accounts lookup is unavailable
+          }
+        }
+
         this.jwtToken = jwt;
         this.jwtExpiresAtMs =
-          typeof body.accessToken?.exp === "number"
-            ? body.accessToken.exp * 1000
+          typeof exp === "number"
+            ? exp * 1000
             : this.now().getTime() + 15 * 60_000;
         return jwt;
       })
@@ -217,20 +274,42 @@ export class IntelbrasAdapter implements ProviderAdapter {
 
   async testConnection(): Promise<{ ok: true }> {
     await this.ensureJwt(true);
-    await this.getPath("/plants");
+    await this.getPath("/v2/plants?limit=20&page=1");
     return { ok: true };
   }
 
   async listPlants(): Promise<PlantRef[]> {
-    const res = await this.getPath<unknown>("/plants");
-    const list = extractArray<IntelbrasPlantRaw>(res, [
-      "plants",
-      "data",
-      "items",
-    ]);
-    return list
-      .map(mapIntelbrasPlantToPlantRef)
-      .filter((p) => p.providerPlantId !== "");
+    const all: PlantRef[] = [];
+    const limit = 50;
+    let page = 1;
+
+    while (true) {
+      const res = await this.getPath<{
+        rows?: IntelbrasPlantRaw[];
+        plants?: IntelbrasPlantRaw[];
+        total_pages?: number;
+        total_rows?: number;
+      }>(`/v2/plants?limit=${limit}&page=${page}`);
+
+      const list = extractArray<IntelbrasPlantRaw>(res, [
+        "rows",
+        "plants",
+        "data",
+        "items",
+      ]);
+      for (const item of list) {
+        const mapped = mapIntelbrasPlantToPlantRef(item);
+        if (mapped.providerPlantId) all.push(mapped);
+      }
+
+      const totalPages = res.total_pages ?? 1;
+      if (page >= totalPages || list.length < limit) {
+        break;
+      }
+      page += 1;
+    }
+
+    return all;
   }
 
   async listDevices(plants: PlantRef[]): Promise<IntelbrasMappedDevice[]> {
@@ -238,9 +317,10 @@ export class IntelbrasAdapter implements ProviderAdapter {
     for (const p of plants) {
       try {
         const res = await this.getPath<unknown>(
-          `/plants/${encodeURIComponent(p.providerPlantId)}/inverters?limit=50&page=1`
+          `/v2/plants/${encodeURIComponent(p.providerPlantId)}/inverters?limit=50&page=1`
         );
         const list = extractArray<IntelbrasInverterRaw>(res, [
+          "rows",
           "inverters",
           "data",
           "items",
@@ -263,9 +343,9 @@ export class IntelbrasAdapter implements ProviderAdapter {
     for (const p of plants) {
       const pid = encodeURIComponent(p.providerPlantId);
       const [detail, pacRecords] = await Promise.all([
-        this.getPath<unknown>(`/plants/${pid}`).catch(() => ({})),
+        this.getPath<unknown>(`/v2/plants/${pid}`).catch(() => ({})),
         this.getPath<unknown>(
-          `/plants/${pid}/records?period=day&key=pac&start_date=${today}&end_date=${today}`
+          `/v2/plants/${pid}/records?period=day&key=pac&start_date=${today}&end_date=${today}`
         ).catch(() => ({})),
       ]);
       out.push(mapIntelbrasReading(p.providerPlantId, detail, pacRecords, now));
@@ -282,7 +362,7 @@ export class IntelbrasAdapter implements ProviderAdapter {
     for (const p of plants) {
       const pid = encodeURIComponent(p.providerPlantId);
       const records = await this.getPath<unknown>(
-        `/plants/${pid}/records?period=day&key=energy_today&start_date=${encodeURIComponent(
+        `/v2/plants/${pid}/records?period=day&key=energy_today&start_date=${encodeURIComponent(
           day
         )}&end_date=${encodeURIComponent(day)}`
       );

@@ -8,8 +8,8 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-describe("IntelbrasAdapter (Solar Plus API)", () => {
-  it("authenticates via POST /login with email + plus header, lists plants, inverters, readings, and daily energy", async () => {
+describe("IntelbrasAdapter (Solar Plus API v2 + Business Account)", () => {
+  it("authenticates via POST /login, elevates to Business Account via /v2/change-session, and lists plants/inverters/readings/daily", async () => {
     const seenHeaders: Record<string, string>[] = [];
 
     const mockFetch = vi.fn(
@@ -19,60 +19,86 @@ describe("IntelbrasAdapter (Solar Plus API)", () => {
 
         if (url.endsWith("/login")) {
           return jsonResponse({
+            user: { id: 43733 },
             accessToken: {
-              accessJWT: "jwt-intelbras-123",
+              accessJWT: "jwt-user-123",
               exp: Math.floor(Date.now() / 1000) + 3600,
             },
           });
         }
 
-        if (url.endsWith("/plants")) {
+        if (url.endsWith("/v2/users/43733/business-accounts")) {
+          return jsonResponse([
+            { id: 14823, name: "ELETRO VAN LTDA", code: "28DU" },
+          ]);
+        }
+
+        if (url.endsWith("/v2/change-session")) {
           return jsonResponse({
-            plants: [
+            accessToken: {
+              accessJWT: "jwt-biz-456",
+              exp: Math.floor(Date.now() / 1000) + 3600,
+            },
+          });
+        }
+
+        if (url.includes("/v2/plants?limit=")) {
+          return jsonResponse({
+            total_rows: 1,
+            total_pages: 1,
+            rows: [
               {
-                id: 12345,
-                name: "Usina Intelbras Videira",
-                kwp: 8.8,
-                city: "Videira",
+                id: 29672,
+                name: "Itamar Mario Colombelli",
+                capacityInstalled: 15.4,
+                city: "Rio das Antas",
+                online: true,
+                status: "NORMAL",
               },
             ],
           });
         }
 
-        if (url.includes("/plants/12345/inverters")) {
+        if (url.includes("/v2/plants/29672/inverters")) {
           return jsonResponse({
-            inverters: [
+            total_rows: 1,
+            rows: [
               {
-                id: 99,
-                sn: "INT-SN-001",
-                model: "EGT 8000 PRO",
+                id: 66483,
+                name: "RGT-M 8K 220V",
+                serialNumber: "A2451106202",
+                inverterModel: { pnIntelbras: "RGT-M 8K 220V" },
               },
             ],
           });
         }
 
-        if (url.endsWith("/plants/12345")) {
+        if (url.endsWith("/v2/plants/29672")) {
           return jsonResponse({
-            id: 12345,
-            name: "Usina Intelbras Videira",
-            status: "online",
-            pac: 4200,
+            id: 29672,
+            name: "Itamar Mario Colombelli",
+            online: true,
+            status: "NORMAL",
           });
         }
 
         if (url.includes("key=pac")) {
           return jsonResponse({
-            records: [
-              { time: "2026-12-14T14:00:00Z", value: 4250 },
-            ],
+            data: {
+              rows: [{ date: "2026-12-14 09:00", total: 4250 }],
+              total: 4250,
+            },
+            status: 200,
           });
         }
 
         if (url.includes("key=energy_today")) {
           return jsonResponse({
-            records: [
-              { time: "2026-12-14", value: 31.4 },
-            ],
+            data: {
+              rows: [{ date: "2026-12-14", total: 31.4 }],
+              total: 31.4,
+            },
+            status: 200,
           });
         }
 
@@ -90,27 +116,28 @@ describe("IntelbrasAdapter (Solar Plus API)", () => {
     const plants = await adapter.listPlants();
     expect(plants).toHaveLength(1);
     expect(plants[0]).toMatchObject({
-      providerPlantId: "12345",
-      name: "Usina Intelbras Videira",
-      kwp: 8.8,
-      city: "Videira",
+      providerPlantId: "29672",
+      name: "Itamar Mario Colombelli",
+      kwp: 15.4,
+      city: "Rio das Antas",
     });
 
-    expect(seenHeaders[0].plus).toBe("plus-secret");
-    expect(seenHeaders[1].Authorization).toBe("Bearer jwt-intelbras-123");
-    expect(seenHeaders[1].plus).toBe("plus-secret");
+    // Verify business JWT was used for /v2/plants
+    const plantsReqHeaders = seenHeaders[3];
+    expect(plantsReqHeaders.Authorization).toBe("Bearer jwt-biz-456");
+    expect(plantsReqHeaders.plus).toBe("plus-secret");
 
     const devices = await adapter.listDevices(plants);
     expect(devices).toHaveLength(1);
     expect(devices[0]).toMatchObject({
-      providerDeviceId: "99",
-      serial: "INT-SN-001",
-      model: "EGT 8000 PRO",
+      providerDeviceId: "66483",
+      serial: "A2451106202",
+      model: "RGT-M 8K 220V",
     });
 
     const readings = await adapter.fetchReadings(plants);
     expect(readings[0]).toMatchObject({
-      providerPlantId: "12345",
+      providerPlantId: "29672",
       pvW: 4250,
       gridStatus: "on",
       workMode: "normal",
@@ -118,7 +145,7 @@ describe("IntelbrasAdapter (Solar Plus API)", () => {
 
     const daily = await adapter.fetchDailyEnergy(plants, "2026-12-14");
     expect(daily[0]).toMatchObject({
-      providerPlantId: "12345",
+      providerPlantId: "29672",
       day: "2026-12-14",
       generatedKwh: 31.4,
     });

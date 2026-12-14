@@ -8,23 +8,24 @@ import type {
 } from "../domain/types.js";
 
 /**
- * Raw shapes returned by https://ens-server.intelbras.com.br/api/
- * (verified against solar-plus-intelbras 0.1.4).
- * TODO: refine exact nested field names once live fixtures from a real
- * Intelbras Solar Plus account are captured into fixtures/intelbras/*.json.
+ * Raw shapes verified against live https://ens-server.intelbras.com.br/api/v2/ responses.
  */
 export interface IntelbrasPlantRaw {
   id?: number | string;
   plant_id?: number | string;
   name?: string;
   plant_name?: string;
+  capacityInstalled?: number | string | null;
   capacity?: number | string | null;
   peak_power?: number | string | null;
   kwp?: number | string | null;
   city?: string | null;
   latitude?: number | string | null;
   longitude?: number | string | null;
+  online?: boolean | null;
+  offgrid?: boolean | null;
   status?: string | number | null;
+  last_record?: string | null;
   pac?: number | string | null;
   energy_today?: number | string | null;
   [key: string]: unknown;
@@ -34,9 +35,15 @@ export interface IntelbrasInverterRaw {
   id?: number | string;
   sn?: string;
   serial?: string;
+  serialNumber?: string;
   serial_number?: string;
   model?: string | null;
   name?: string | null;
+  inverterModel?: {
+    pnIntelbras?: string | null;
+    manufacturer?: string | null;
+    pnManufacturer?: string | null;
+  } | null;
   status?: string | number | null;
   [key: string]: unknown;
 }
@@ -78,17 +85,19 @@ export function extractArray<T>(payload: unknown, keys: string[]): T[] {
 export function mapIntelbrasPlantToPlantRef(raw: IntelbrasPlantRaw): PlantRef {
   const id = String(raw.id ?? raw.plant_id ?? "");
   const name = String(raw.name ?? raw.plant_name ?? id).trim() || id;
-  const kwp =
+  const kwpRaw =
+    toFiniteNumber(raw.capacityInstalled) ??
     toFiniteNumber(raw.kwp) ??
     toFiniteNumber(raw.peak_power) ??
     toFiniteNumber(raw.capacity);
+  const kwp = kwpRaw !== null ? Number(kwpRaw.toFixed(3)) : null;
 
   return {
     providerPlantId: id,
     name,
     kwp,
-    kind: "on_grid",
-    hasBattery: false,
+    kind: raw.offgrid ? "hybrid" : "on_grid",
+    hasBattery: Boolean(raw.offgrid),
     city: raw.city ? String(raw.city).trim() : null,
     lat: toFiniteNumber(raw.latitude),
     lng: toFiniteNumber(raw.longitude),
@@ -102,26 +111,46 @@ export function mapIntelbrasInverter(
   raw: IntelbrasInverterRaw
 ): IntelbrasMappedDevice {
   const serial =
-    raw.sn ?? raw.serial_number ?? raw.serial ?? null;
+    raw.serialNumber ?? raw.sn ?? raw.serial_number ?? raw.serial ?? null;
   const providerDeviceId = String(raw.id ?? serial ?? "inverter");
+  const model =
+    raw.inverterModel?.pnIntelbras ??
+    raw.name ??
+    raw.model ??
+    "Inversor Intelbras";
+
   return {
     providerPlantId,
     providerDeviceId,
     kind: "inverter",
-    model: raw.model ? String(raw.model) : raw.name ? String(raw.name) : "Inversor Intelbras",
+    model: model ? String(model) : "Inversor Intelbras",
     serial: serial ? String(serial) : null,
   };
 }
 
 /**
- * Extracts the latest numeric value from an Intelbras `/plants/:id/records` response.
- * Records may come as `{ data: [{ value, time }] }`, `{ records: [...] }`, or flat array.
+ * Extracts the latest numeric value from an Intelbras `/v2/plants/:id/records` response.
+ * Verified live shape: `{ data: { rows: [{ date: "2026-12-14 09:00", total: 4250 }], total: 4250 }, status: 200 }`
  */
 export function extractLatestRecordValue(payload: unknown): {
   value: number | null;
   ts: Date | null;
+  aggregateTotal: number | null;
 } {
+  let aggregateTotal: number | null = null;
+  if (payload && typeof payload === "object") {
+    const rec = payload as Record<string, unknown>;
+    if (rec.data && typeof rec.data === "object") {
+      aggregateTotal = toFiniteNumber(
+        (rec.data as Record<string, unknown>).total
+      );
+    } else {
+      aggregateTotal = toFiniteNumber(rec.total);
+    }
+  }
+
   const items = extractArray<Record<string, unknown>>(payload, [
+    "rows",
     "records",
     "data",
     "items",
@@ -131,23 +160,29 @@ export function extractLatestRecordValue(payload: unknown): {
     const it = items[i];
     if (!it || typeof it !== "object") continue;
     const v =
+      toFiniteNumber(it.total) ??
       toFiniteNumber(it.value) ??
       toFiniteNumber(it.pac) ??
       toFiniteNumber(it.energy_today) ??
       toFiniteNumber(it.y);
     if (v !== null) {
-      const rawTs = it.time ?? it.timestamp ?? it.date ?? it.created_at ?? it.x;
+      const rawTs = it.date ?? it.time ?? it.timestamp ?? it.created_at ?? it.x;
       const parsedTs =
         typeof rawTs === "string" || typeof rawTs === "number"
-          ? new Date(rawTs)
+          ? new Date(
+              typeof rawTs === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(rawTs)
+                ? rawTs.replace(" ", "T") + ":00-03:00"
+                : rawTs
+            )
           : null;
       return {
         value: v,
         ts: parsedTs && !Number.isNaN(parsedTs.getTime()) ? parsedTs : null,
+        aggregateTotal,
       };
     }
   }
-  return { value: null, ts: null };
+  return { value: null, ts: null, aggregateTotal };
 }
 
 export function mapIntelbrasReading(
@@ -162,7 +197,6 @@ export function mapIntelbrasReading(
       : {};
   const latestPac = extractLatestRecordValue(pacRecords);
 
-  // `pac` in Intelbras Solar Plus is AC power (W or kW depending on endpoint; records `pac` is typically W)
   const rawPac =
     latestPac.value ??
     toFiniteNumber(d.pac) ??
@@ -170,23 +204,45 @@ export function mapIntelbrasReading(
     toFiniteNumber(d.current_power);
 
   const statusStr = String(d.status ?? "").toLowerCase();
+  const isOnline = typeof d.online === "boolean" ? d.online : null;
+
   let workMode: WorkMode = "unknown";
   let gridStatus: GridStatus = "unknown";
 
-  if (statusStr.includes("fault") || statusStr.includes("erro") || statusStr.includes("alarm")) {
+  if (
+    statusStr.includes("fault") ||
+    statusStr.includes("erro") ||
+    statusStr.includes("alarm") ||
+    statusStr.includes("abnormal")
+  ) {
     workMode = "fault";
     gridStatus = "unknown";
-  } else if (statusStr.includes("off") || statusStr.includes("disconnect")) {
+  } else if (
+    isOnline === false ||
+    statusStr.includes("off") ||
+    statusStr.includes("disconnect")
+  ) {
     workMode = "offline";
     gridStatus = "unknown";
-  } else if (rawPac !== null || statusStr.includes("on") || statusStr.includes("normal")) {
+  } else if (
+    isOnline === true ||
+    rawPac !== null ||
+    statusStr.includes("on") ||
+    statusStr.includes("normal")
+  ) {
     workMode = "normal";
     gridStatus = "on";
   }
 
+  const lastRecTs =
+    typeof d.last_record === "string" ? new Date(d.last_record) : null;
+  const ts =
+    latestPac.ts ??
+    (lastRecTs && !Number.isNaN(lastRecTs.getTime()) ? lastRecTs : now);
+
   return {
     providerPlantId,
-    ts: latestPac.ts ?? now,
+    ts,
     pvW: rawPac !== null ? Math.round(rawPac) : null,
     loadW: null,
     gridW: null,
@@ -205,10 +261,11 @@ export function mapIntelbrasDailyEnergy(
   energyRecords: unknown
 ): NormalizedDailyEnergy {
   const latest = extractLatestRecordValue(energyRecords);
+  const kwh = latest.aggregateTotal ?? latest.value;
   return {
     providerPlantId,
     day,
-    generatedKwh: latest.value !== null ? Number(latest.value.toFixed(3)) : null,
+    generatedKwh: kwh !== null ? Number(kwh.toFixed(3)) : null,
     consumedKwh: null,
     exportedKwh: null,
     importedKwh: null,
