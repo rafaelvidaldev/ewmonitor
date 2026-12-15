@@ -149,7 +149,13 @@ export function DevSceneGalleryScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
-      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
+      contentContainerStyle={[
+        styles.content,
+        {
+          paddingTop: Math.max(insets.top, 12) + 8,
+          paddingBottom: Math.max(insets.bottom, 24) + 32,
+        },
+      ]}
     >
       <View style={styles.topRow}>
         <Pressable
