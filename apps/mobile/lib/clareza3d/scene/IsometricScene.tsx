@@ -3,6 +3,7 @@ import {
   Animated,
   AppState,
   Easing,
+  Image,
   StyleSheet,
   Text,
   View,
@@ -17,24 +18,25 @@ import Svg, {
   Polygon,
   RadialGradient,
   Stop,
-  SvgXml,
   Text as SvgText,
 } from "react-native-svg";
 import { WifiOff } from "lucide-react-native";
 import type { SceneProps } from "../domain/types";
 import { FONTS, RADII } from "../theme/tokens";
 import { ANIMATED_PATHS } from "./animated-paths";
-import { computeSceneModel, renderStaticSceneSvg, shadeHex } from "./scene-logic";
+import { REALISTIC_SCENE_GEOMETRY } from "./realistic-scene-anchors";
+import { REALISTIC_SCENE_ASSETS } from "./realistic-scene-assets";
+import { computeSceneModel, shadeHex } from "./scene-logic";
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 const AnimatedPolygon = Animated.createAnimatedComponent(Polygon);
 
-// Deterministic 34 stars matching cena-completa-template.html
-const STARS = Array.from({ length: 34 }, (_, i) => {
+// Subtle twinkling stars in the upper 22% sky band for clear nights
+const STARS = Array.from({ length: 24 }, (_, i) => {
   const x = ((i * 73 + 19) % 94) + 3;
-  const y = ((i * 41 + 11) % 38) + 2;
-  const size = i % 4 === 0 ? 2.4 : i % 2 === 0 ? 1.8 : 1.3;
+  const y = ((i * 31 + 7) % 21) + 2;
+  const size = i % 4 === 0 ? 2.2 : i % 2 === 0 ? 1.6 : 1.2;
   return { id: i, xPct: x, yPct: y, size };
 });
 
@@ -79,6 +81,15 @@ function AnimatedFlowLine({
 
   return (
     <G>
+      {/* Contrast backing so energy conduits stay crystal-clear over real photography */}
+      <Path
+        d={d}
+        fill="none"
+        stroke="rgba(6,11,34,0.52)"
+        strokeWidth={7.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
       {/* Outer ambient bloom */}
       <Path
         d={d}
@@ -87,7 +98,7 @@ function AnimatedFlowLine({
         strokeWidth={10}
         strokeLinecap="round"
         strokeLinejoin="round"
-        opacity={0.18}
+        opacity={0.22}
       />
       {/* Translucent conduit rail */}
       <Path
@@ -97,7 +108,7 @@ function AnimatedFlowLine({
         strokeWidth={3.2}
         strokeLinecap="round"
         strokeLinejoin="round"
-        opacity={0.28}
+        opacity={0.34}
       />
       {/* Animated energy beads */}
       <AnimatedPath
@@ -120,7 +131,7 @@ function AnimatedFlowLine({
         strokeLinejoin="round"
         strokeDasharray="1 11"
         strokeDashoffset={offset}
-        opacity={0.85}
+        opacity={0.88}
       />
     </G>
   );
@@ -139,9 +150,9 @@ function VolumetricCloud({
     <Svg width="100%" height="100%" viewBox="0 0 120 48" preserveAspectRatio="xMidYMid meet">
       <Defs>
         <SvgLinearGradient id={gradId} x1="0%" y1="0%" x2="0%" y2="100%">
-          <Stop offset="0%" stopColor={topColor} stopOpacity="0.96" />
-          <Stop offset="65%" stopColor={topColor} stopOpacity="0.88" />
-          <Stop offset="100%" stopColor={bottomColor} stopOpacity="0.82" />
+          <Stop offset="0%" stopColor={topColor} stopOpacity="0.92" />
+          <Stop offset="65%" stopColor={topColor} stopOpacity="0.82" />
+          <Stop offset="100%" stopColor={bottomColor} stopOpacity="0.74" />
         </SvgLinearGradient>
       </Defs>
       <Path
@@ -154,7 +165,7 @@ function VolumetricCloud({
         stroke="#FFFFFF"
         strokeWidth={1.6}
         strokeLinecap="round"
-        opacity={0.42}
+        opacity={0.4}
       />
     </Svg>
   );
@@ -181,7 +192,6 @@ function SceneValueChip({
   txtColor: string;
   subColor: string;
 }) {
-  // Position in 390x360 space centered around (x, y)
   const leftPct = ((x - 41) / 390) * 100;
   const topPct = ((y - 18) / 360) * 100;
 
@@ -277,12 +287,28 @@ export function IsometricScene({
   const paused = !isVisible || !appActive || frozenByIdle || reduceMotion;
 
   const model = useMemo(() => computeSceneModel(sceneProps), [sceneProps]);
+  const isNight = sceneProps.time === "noite";
+  const isTwilight =
+    sceneProps.time === "amanhecer" || sceneProps.time === "por";
+  const isStormyOrOvercast =
+    sceneProps.weather === "nublado" ||
+    sceneProps.weather === "chuva" ||
+    sceneProps.weather === "tempestade";
 
-  // Memoize static isometric layer per visual combination
-  const staticXml = useMemo(() => renderStaticSceneSvg(model), [model]);
-
-  const geom = ANIMATED_PATHS.imoveis[sceneProps.property];
+  const renderSource =
+    REALISTIC_SCENE_ASSETS[sceneProps.property][isNight ? "night" : "day"];
+  const geom = REALISTIC_SCENE_GEOMETRY[sceneProps.property];
   const flowColors = ANIMATED_PATHS.coresFluxo;
+
+  // High-contrast frosted HUD chip colors over realistic architectural photography
+  const chipBg = isNight
+    ? "rgba(11, 20, 44, 0.88)"
+    : "rgba(255, 255, 255, 0.92)";
+  const chipBorder = isNight
+    ? "rgba(148, 163, 184, 0.28)"
+    : "rgba(15, 23, 42, 0.14)";
+  const chipTxt = isNight ? "#F8FAFC" : "#0B1E6D";
+  const chipSub = isNight ? "#CBD5E1" : "#475569";
 
   // Ambient weather / fault animated drivers
   const cloudDrift = useRef(new Animated.Value(0)).current;
@@ -306,18 +332,19 @@ export function IsometricScene({
     const loops: Animated.CompositeAnimation[] = [];
 
     if (model.clouds.length > 0 || model.showFog) {
+      cloudDrift.setValue(0);
       const cLoop = Animated.loop(
         Animated.sequence([
           Animated.timing(cloudDrift, {
             toValue: 1,
-            duration: 17000,
-            easing: Easing.inOut(Easing.ease),
+            duration: 9000,
+            easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
           Animated.timing(cloudDrift, {
             toValue: 0,
-            duration: 17000,
-            easing: Easing.inOut(Easing.ease),
+            duration: 9000,
+            easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
         ])
@@ -331,7 +358,7 @@ export function IsometricScene({
       const rLoop = Animated.loop(
         Animated.timing(rainFall, {
           toValue: 1,
-          duration: 700,
+          duration: 750,
           easing: Easing.linear,
           useNativeDriver: true,
         })
@@ -344,13 +371,13 @@ export function IsometricScene({
       const sLoop = Animated.loop(
         Animated.sequence([
           Animated.timing(starTwinkle, {
-            toValue: 0.25,
-            duration: 2000,
+            toValue: 0.45,
+            duration: 2400,
             useNativeDriver: true,
           }),
           Animated.timing(starTwinkle, {
             toValue: 0.95,
-            duration: 2000,
+            duration: 2400,
             useNativeDriver: true,
           }),
         ])
@@ -362,28 +389,27 @@ export function IsometricScene({
     if (model.showFlash) {
       const fLoop = Animated.loop(
         Animated.sequence([
-          Animated.delay(5800),
-          Animated.timing(flashOp, {
-            toValue: 0.55,
-            duration: 90,
-            useNativeDriver: true,
-          }),
-          Animated.timing(flashOp, {
-            toValue: 0.05,
-            duration: 90,
-            useNativeDriver: true,
-          }),
+          Animated.delay(3800),
           Animated.timing(flashOp, {
             toValue: 0.35,
-            duration: 110,
+            duration: 70,
             useNativeDriver: true,
           }),
           Animated.timing(flashOp, {
             toValue: 0,
-            duration: 200,
+            duration: 140,
             useNativeDriver: true,
           }),
-          Animated.delay(700),
+          Animated.timing(flashOp, {
+            toValue: 0.25,
+            duration: 60,
+            useNativeDriver: true,
+          }),
+          Animated.timing(flashOp, {
+            toValue: 0,
+            duration: 180,
+            useNativeDriver: true,
+          }),
         ])
       );
       fLoop.start();
@@ -392,16 +418,16 @@ export function IsometricScene({
 
     if (model.showFault) {
       faultAnim.setValue(0);
-      const fltLoop = Animated.loop(
+      const faLoop = Animated.loop(
         Animated.timing(faultAnim, {
           toValue: 1,
-          duration: 1400,
-          easing: Easing.out(Easing.ease),
+          duration: 1800,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: false,
         })
       );
-      fltLoop.start();
-      loops.push(fltLoop);
+      faLoop.start();
+      loops.push(faLoop);
     }
 
     if (model.showWeakModule) {
@@ -413,7 +439,7 @@ export function IsometricScene({
             useNativeDriver: false,
           }),
           Animated.timing(weakAnim, {
-            toValue: 0.35,
+            toValue: 0.45,
             duration: 800,
             useNativeDriver: false,
           }),
@@ -465,15 +491,56 @@ export function IsometricScene({
       onTouchStart={resetIdleTimer}
       style={styles.frame}
     >
-      {/* Layer 1: Sky Gradient */}
-      <LinearGradient
-        colors={model.c.skyStops}
+      {/* Layer 1: Photorealistic Architectural 3D Render (Day / Night) */}
+      <Image
+        source={renderSource}
         style={StyleSheet.absoluteFill}
-        start={{ x: 0.5, y: 0 }}
-        end={{ x: 0.5, y: 1 }}
+        resizeMode="cover"
       />
 
-      {/* Layer 2: Atmospheric Horizon + Sun, Moon & Stars */}
+      {/* Layer 2: Dynamic Time-of-Day & Weather Atmospheric Grading */}
+      {isTwilight && (
+        <LinearGradient
+          colors={[
+            "rgba(255, 148, 66, 0.30)",
+            "rgba(255, 196, 112, 0.12)",
+            "rgba(255, 196, 112, 0)",
+          ]}
+          style={StyleSheet.absoluteFill}
+          start={{ x: 0.5, y: 0 }}
+          end={{ x: 0.5, y: 0.72 }}
+          pointerEvents="none"
+        />
+      )}
+
+      {isStormyOrOvercast && (
+        <View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              backgroundColor: model.showRain
+                ? isNight
+                  ? "rgba(10, 18, 38, 0.42)"
+                  : "rgba(18, 30, 54, 0.32)"
+                : isNight
+                  ? "rgba(12, 20, 42, 0.28)"
+                  : "rgba(24, 38, 66, 0.22)",
+            },
+          ]}
+        />
+      )}
+
+      {/* Subtle top sky scrim for crisp legibility of weather/updated pills */}
+      <LinearGradient
+        colors={["rgba(6, 11, 34, 0.28)", "rgba(6, 11, 34, 0)"]}
+        style={styles.topScrim}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
+        pointerEvents="none"
+      />
+
+      {/* Subtle stars & warm sun halo in the upper sky */}
       {model.showStars &&
         STARS.map((st) => (
           <Animated.View
@@ -487,92 +554,32 @@ export function IsometricScene({
               height: st.size,
               borderRadius: st.size,
               backgroundColor: "#FFFFFF",
-              opacity: st.id % 2 === 0 ? starTwinkle : 0.7,
+              opacity: st.id % 2 === 0 ? starTwinkle : 0.65,
             }}
           />
         ))}
 
-      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-        <Svg width="100%" height="100%" viewBox="0 0 390 360">
-          <Defs>
-            <RadialGradient id="horizonGlow" cx="50%" cy="68%" r="58%">
-              <Stop
-                offset="0%"
-                stopColor={model.showMoon || model.showStars ? "#2D479A" : "#FFFFFF"}
-                stopOpacity={model.showMoon || model.showStars ? "0.28" : "0.42"}
-              />
-              <Stop
-                offset="100%"
-                stopColor={model.showMoon || model.showStars ? "#040A22" : "#A9D8FF"}
-                stopOpacity="0"
-              />
-            </RadialGradient>
-            <RadialGradient id="sunOuterCorona" cx="50%" cy="50%" r="50%">
-              <Stop offset="0%" stopColor={model.c.lampHead} stopOpacity="0.45" />
-              <Stop offset="55%" stopColor={model.sunPos.core} stopOpacity="0.16" />
-              <Stop offset="100%" stopColor={model.sunPos.core} stopOpacity="0" />
-            </RadialGradient>
-            <RadialGradient id="sunHalo" cx="50%" cy="50%" r="50%">
-              <Stop
-                offset="0%"
-                stopColor={model.c.lampHead}
-                stopOpacity="0.95"
-              />
-              <Stop
-                offset="45%"
-                stopColor={model.sunPos.core}
-                stopOpacity="0.5"
-              />
-              <Stop offset="100%" stopColor={model.sunPos.core} stopOpacity="0" />
-            </RadialGradient>
-            <RadialGradient id="moonGlow" cx="50%" cy="50%" r="50%">
-              <Stop offset="0%" stopColor="#FFF7DC" stopOpacity="0.34" />
-              <Stop offset="100%" stopColor="#F5F1E3" stopOpacity="0" />
-            </RadialGradient>
-          </Defs>
-          <Circle cx={195} cy={245} r={220} fill="url(#horizonGlow)" />
-          {model.showSun && (
-            <G>
-              <Circle
-                cx={(model.sunPos.xPct / 100) * 390 + 26}
-                cy={(model.sunPos.yPct / 100) * 360 + 26}
-                r={76}
-                fill="url(#sunOuterCorona)"
-              />
-              <Circle
-                cx={(model.sunPos.xPct / 100) * 390 + 26}
-                cy={(model.sunPos.yPct / 100) * 360 + 26}
-                r={42}
-                fill="url(#sunHalo)"
-              />
-              <Circle
-                cx={(model.sunPos.xPct / 100) * 390 + 26}
-                cy={(model.sunPos.yPct / 100) * 360 + 26}
-                r={22}
-                fill="#FFFFFF"
-                opacity={0.22}
-              />
-              <Circle
-                cx={(model.sunPos.xPct / 100) * 390 + 26}
-                cy={(model.sunPos.yPct / 100) * 360 + 26}
-                r={15}
-                fill={model.sunPos.core}
-              />
-            </G>
-          )}
-          {model.showMoon && (
-            <G>
-              <Circle cx={304} cy={52} r={38} fill="url(#moonGlow)" />
-              <Circle cx={304} cy={52} r={14} fill="#F5F1E3" />
-              <Circle cx={299} cy={48} r={3.2} fill="#CFC8B2" opacity={0.4} />
-              <Circle cx={309} cy={55} r={2.4} fill="#CFC8B2" opacity={0.35} />
-              <Circle cx={302} cy={58} r={1.8} fill="#CFC8B2" opacity={0.35} />
-            </G>
-          )}
-        </Svg>
-      </View>
+      {model.showSun && (
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <Svg width="100%" height="100%" viewBox="0 0 390 360">
+            <Defs>
+              <RadialGradient id="sunFlare" cx="50%" cy="50%" r="50%">
+                <Stop offset="0%" stopColor="#FFF7D6" stopOpacity="0.65" />
+                <Stop offset="45%" stopColor="#FFD36B" stopOpacity="0.24" />
+                <Stop offset="100%" stopColor="#FFD36B" stopOpacity="0" />
+              </RadialGradient>
+            </Defs>
+            <Circle
+              cx={(model.sunPos.xPct / 100) * 390 + 26}
+              cy={Math.min(72, (model.sunPos.yPct / 100) * 360 + 20)}
+              r={54}
+              fill="url(#sunFlare)"
+            />
+          </Svg>
+        </View>
+      )}
 
-      {/* Layer 3: Volumetric 3D SVG Clouds */}
+      {/* Drifting Volumetric Clouds in upper sky when partly cloudy/overcast/rainy */}
       {model.clouds.map((cl, idx) => (
         <Animated.View
           key={idx}
@@ -580,9 +587,9 @@ export function IsometricScene({
           style={{
             position: "absolute",
             left: `${cl.xPct}%`,
-            top: `${cl.yPct}%`,
+            top: `${Math.min(18, cl.yPct)}%`,
             width: `${cl.wPct}%`,
-            height: 52,
+            height: 44,
             transform: [{ translateX: cloudTranslateX }],
           }}
         >
@@ -591,18 +598,13 @@ export function IsometricScene({
             topColor={model.cloudCol}
             bottomColor={shadeHex(
               model.cloudCol,
-              model.showRain || model.showStars ? -24 : -14
+              model.showRain || isNight ? -24 : -14
             )}
           />
         </Animated.View>
       ))}
 
-      {/* Layer 4: Static Isometric Building + Terrain */}
-      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-        <SvgXml xml={staticXml} width="100%" height="100%" />
-      </View>
-
-      {/* Layer 5: Animated Flow Paths + Fault Ring + Weak Module */}
+      {/* Layer 3: Luminous 3D Energy Flow Conduits + Grid-Off + Fault Ring + Weak Module */}
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <Svg width="100%" height="100%" viewBox="0 0 390 360">
           {model.flows.pv.active && (
@@ -664,6 +666,29 @@ export function IsometricScene({
             />
           )}
 
+          {sceneProps.flags.gridOff && !model.showOffline && (
+            <G>
+              <Circle
+                cx={geom.gridOff.x}
+                cy={geom.gridOff.y}
+                r={10}
+                fill="#E5484D"
+                stroke="#FFFFFF"
+                strokeWidth={1.6}
+              />
+              <Path
+                d={`M${geom.gridOff.x - 3.6} ${geom.gridOff.y - 3.6} L${
+                  geom.gridOff.x + 3.6
+                } ${geom.gridOff.y + 3.6} M${geom.gridOff.x + 3.6} ${
+                  geom.gridOff.y - 3.6
+                } L${geom.gridOff.x - 3.6} ${geom.gridOff.y + 3.6}`}
+                stroke="#FFFFFF"
+                strokeWidth={2}
+                strokeLinecap="round"
+              />
+            </G>
+          )}
+
           {model.showFault && (
             <G>
               <AnimatedCircle
@@ -678,8 +703,10 @@ export function IsometricScene({
               <Circle
                 cx={geom.alertaFalha.x}
                 cy={geom.alertaFalha.y}
-                r={7.5}
+                r={8}
                 fill="#E5484D"
+                stroke="#FFFFFF"
+                strokeWidth={1.5}
               />
               <SvgText
                 x={geom.alertaFalha.x}
@@ -696,7 +723,7 @@ export function IsometricScene({
         </Svg>
       </View>
 
-      {/* Layer 5b: Value Chips (Selos) */}
+      {/* Layer 4: Glassmorphic HUD Value Chips */}
       {model.chips.pv.show && (
         <SceneValueChip
           x={geom.selos.pv.x}
@@ -704,10 +731,10 @@ export function IsometricScene({
           label={model.chips.pv.label}
           value={model.chips.pv.value}
           dotColor={model.chips.pv.dotColor}
-          bg={model.c.chip}
-          border={model.c.chipLine}
-          txtColor={model.c.chipTxt}
-          subColor={model.c.chipSub}
+          bg={chipBg}
+          border={chipBorder}
+          txtColor={chipTxt}
+          subColor={chipSub}
         />
       )}
       {model.chips.load.show && (
@@ -717,10 +744,10 @@ export function IsometricScene({
           label={model.chips.load.label}
           value={model.chips.load.value}
           dotColor={model.chips.load.dotColor}
-          bg={model.c.chip}
-          border={model.c.chipLine}
-          txtColor={model.c.chipTxt}
-          subColor={model.c.chipSub}
+          bg={chipBg}
+          border={chipBorder}
+          txtColor={chipTxt}
+          subColor={chipSub}
         />
       )}
       {model.chips.grid.show && (
@@ -730,10 +757,10 @@ export function IsometricScene({
           label={model.chips.grid.label}
           value={model.chips.grid.value}
           dotColor={model.chips.grid.dotColor}
-          bg={model.c.chip}
-          border={model.c.chipLine}
-          txtColor={model.c.chipTxt}
-          subColor={model.c.chipSub}
+          bg={chipBg}
+          border={chipBorder}
+          txtColor={chipTxt}
+          subColor={chipSub}
         />
       )}
       {model.chips.bat.show && (
@@ -743,14 +770,14 @@ export function IsometricScene({
           label={model.chips.bat.label}
           value={model.chips.bat.value}
           dotColor={model.chips.bat.dotColor}
-          bg={model.c.chip}
-          border={model.c.chipLine}
-          txtColor={model.c.chipTxt}
-          subColor={model.c.chipSub}
+          bg={chipBg}
+          border={chipBorder}
+          txtColor={chipTxt}
+          subColor={chipSub}
         />
       )}
 
-      {/* Layer 6: Foreground Weather (Rain, Lightning, Fog) */}
+      {/* Layer 5: Foreground Weather (Rain, Lightning, Fog) */}
       {model.showRain &&
         RAINDROPS.map((drop) => {
           const prog = Animated.modulo(
@@ -810,7 +837,7 @@ export function IsometricScene({
         />
       )}
 
-      {/* Layer 7: Offline Veil + Pill */}
+      {/* Offline Veil + Pill */}
       {model.showOffline && (
         <View pointerEvents="none" style={styles.offlineVeil}>
           <View style={styles.offlinePill}>
@@ -841,10 +868,17 @@ const styles = StyleSheet.create({
     position: "relative",
     overflow: "hidden",
   },
+  topScrim: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 82,
+  },
   chipBox: {
     position: "absolute",
     minWidth: 80,
-    maxWidth: 96,
+    maxWidth: 98,
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: RADII.selo_cena,
@@ -852,9 +886,9 @@ const styles = StyleSheet.create({
     gap: 1,
     shadowColor: "#060B22",
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.16,
+    shadowOpacity: 0.22,
     shadowRadius: 8,
-    elevation: 4,
+    elevation: 5,
   },
   chipLabelRow: {
     flexDirection: "row",
