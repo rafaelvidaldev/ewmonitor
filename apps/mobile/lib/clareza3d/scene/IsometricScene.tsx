@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { WebView } from "react-native-webview";
-import { Maximize2, Minimize2, RotateCw, WifiOff } from "lucide-react-native";
+import { Maximize2, Minimize2, RotateCw, WifiOff, ZoomIn, ZoomOut } from "lucide-react-native";
 import type { SceneProps } from "../domain/types";
 import { FONTS, RADII } from "../theme/tokens";
 import { ANIMATED_PATHS } from "./animated-paths";
@@ -88,7 +88,7 @@ export function IsometricScene({
   onPressExpand,
   isExpanded = false,
   showControls = true,
-  aspectRatio = 390 / 285,
+  aspectRatio = 390 / 315,
 }: {
   sceneProps: SceneProps;
   accessibilityLabel: string;
@@ -172,6 +172,18 @@ export function IsometricScene({
     });
   }, [resetIdleTimer]);
 
+  const handleAdjustZoom = useCallback(
+    (delta: number) => {
+      resetIdleTimer();
+      if (loadedRef.current && webViewRef.current) {
+        webViewRef.current.injectJavaScript(
+          `window.adjustZoom && window.adjustZoom(${delta}); true;`
+        );
+      }
+    },
+    [resetIdleTimer]
+  );
+
   return (
     <View
       accessible
@@ -249,22 +261,40 @@ export function IsometricScene({
             </Text>
           </Pressable>
 
-          {onPressExpand ? (
+          <View style={styles.bottomRightRow}>
             <Pressable
-              onPress={onPressExpand}
+              onPress={() => handleAdjustZoom(0.18)}
               accessibilityRole="button"
-              accessibilityLabel={
-                isExpanded ? "Fechar tela cheia" : "Ampliar cena 3D"
-              }
+              accessibilityLabel="Aproximar zoom 3D"
               style={styles.expandBtn}
             >
-              {isExpanded ? (
-                <Minimize2 size={15} strokeWidth={2.1} color="#14234B" />
-              ) : (
-                <Maximize2 size={15} strokeWidth={2.1} color="#14234B" />
-              )}
+              <ZoomIn size={15} strokeWidth={2.1} color="#14234B" />
             </Pressable>
-          ) : null}
+            <Pressable
+              onPress={() => handleAdjustZoom(-0.18)}
+              accessibilityRole="button"
+              accessibilityLabel="Afastar zoom 3D"
+              style={styles.expandBtn}
+            >
+              <ZoomOut size={15} strokeWidth={2.1} color="#14234B" />
+            </Pressable>
+            {onPressExpand ? (
+              <Pressable
+                onPress={onPressExpand}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isExpanded ? "Fechar tela cheia" : "Ampliar cena 3D"
+                }
+                style={styles.expandBtn}
+              >
+                {isExpanded ? (
+                  <Minimize2 size={15} strokeWidth={2.1} color="#14234B" />
+                ) : (
+                  <Maximize2 size={15} strokeWidth={2.1} color="#14234B" />
+                )}
+              </Pressable>
+            ) : null}
+          </View>
         </>
       )}
     </View>
@@ -346,10 +376,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     letterSpacing: 0.1,
   },
-  expandBtn: {
+  bottomRightRow: {
     position: "absolute",
     right: 12,
     bottom: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  expandBtn: {
     width: 34,
     height: 34,
     borderRadius: 11,
