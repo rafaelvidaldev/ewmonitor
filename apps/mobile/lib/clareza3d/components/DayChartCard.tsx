@@ -1,6 +1,7 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Path, Polyline } from "react-native-svg";
+import { formatPtBrNumber } from "../domain/scenario";
 import { useClarezaTheme } from "../theme/ThemeContext";
 import { FONTS } from "../theme/tokens";
 import { Card } from "./Card";
@@ -17,15 +18,170 @@ export function DayChartCard({
   nowHour,
   summaryText,
   onPressStats,
+  todayKwh,
+  mode = "full",
 }: {
   points: DayChartPoint[];
   hasMeter: boolean;
   nowHour: number;
   summaryText: string | null;
   onPressStats?: () => void;
+  todayKwh?: number | null;
+  mode?: "hero" | "full";
 }) {
   const { palette } = useClarezaTheme();
 
+  if (mode === "hero") {
+    const W = 176;
+    const H = 64;
+    const padT = 8;
+    const padB = 6;
+    const minH = 5.5;
+    const maxH = 19.5;
+
+    const sorted = [...points]
+      .filter((p) => p.hour >= minH && p.hour <= maxH)
+      .sort((a, b) => a.hour - b.hour);
+
+    const maxKw = Math.max(1, ...sorted.map((p) => p.pvKw));
+    const mapX = (h: number) =>
+      ((Math.max(minH, Math.min(maxH, h)) - minH) / (maxH - minH)) * W;
+    const mapY = (kw: number) =>
+      H - padB - (kw / maxKw) * (H - padT - padB);
+
+    let pvPath = "";
+    let forecastTailPath = "";
+    let lastCoord: { x: number; y: number } | null = null;
+
+    if (sorted.length >= 2) {
+      const coords = sorted.map((p) => ({ x: mapX(p.hour), y: mapY(p.pvKw) }));
+      pvPath = coords
+        .map(
+          (c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`
+        )
+        .join(" ");
+      lastCoord = coords[coords.length - 1];
+
+      // Subtle dotted bell-curve completion tail toward sunset
+      const endX = W - 4;
+      const endY = H - padB;
+      if (lastCoord.x < endX - 6) {
+        const midX = (lastCoord.x + endX) / 2;
+        const cpY = Math.min(endY, lastCoord.y + (endY - lastCoord.y) * 0.28);
+        forecastTailPath = `M ${lastCoord.x.toFixed(1)} ${lastCoord.y.toFixed(
+          1
+        )} Q ${midX.toFixed(1)} ${cpY.toFixed(1)} ${endX.toFixed(
+          1
+        )} ${endY.toFixed(1)}`;
+      }
+    }
+
+    const formattedKwh =
+      todayKwh !== null && todayKwh !== undefined
+        ? formatPtBrNumber(todayKwh, 1)
+        : "—";
+
+    return (
+      <Pressable
+        onPress={onPressStats}
+        disabled={!onPressStats}
+        accessibilityRole={onPressStats ? "button" : undefined}
+        accessibilityLabel={`Geração hoje: ${formattedKwh} kWh desde o nascer do sol`}
+        style={[styles.heroCard, { backgroundColor: palette.card }]}
+      >
+        <View style={styles.heroLeft}>
+          <Text
+            style={[
+              styles.heroLabel,
+              { color: palette.text, fontFamily: FONTS.semibold },
+            ]}
+          >
+            Geração hoje
+          </Text>
+          <View style={styles.heroValRow}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              style={[
+                styles.heroValue,
+                { color: palette.num, fontFamily: FONTS.extrabold },
+              ]}
+            >
+              {formattedKwh}
+            </Text>
+            {todayKwh !== null && todayKwh !== undefined ? (
+              <Text
+                style={[
+                  styles.heroUnit,
+                  { color: palette.num, fontFamily: FONTS.bold },
+                ]}
+              >
+                kWh
+              </Text>
+            ) : null}
+          </View>
+          <Text
+            style={[
+              styles.heroSub,
+              { color: palette.sub, fontFamily: FONTS.regular },
+            ]}
+          >
+            desde o nascer do sol
+          </Text>
+        </View>
+
+        <View style={styles.heroChartBox}>
+          {sorted.length >= 2 ? (
+            <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
+              {forecastTailPath ? (
+                <Path
+                  d={forecastTailPath}
+                  fill="none"
+                  stroke="#CBD5E1"
+                  strokeWidth={2}
+                  strokeDasharray="3 4"
+                  strokeLinecap="round"
+                />
+              ) : null}
+              <Path
+                d={pvPath}
+                fill="none"
+                stroke={palette.gen}
+                strokeWidth={2.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {lastCoord ? (
+                <Circle
+                  cx={lastCoord.x}
+                  cy={lastCoord.y}
+                  r={4.5}
+                  fill="#F5B700"
+                  stroke={palette.gen}
+                  strokeWidth={2.2}
+                />
+              ) : null}
+            </Svg>
+          ) : (
+            <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
+              <Line
+                x1={6}
+                y1={H - 8}
+                x2={W - 6}
+                y2={H - 8}
+                stroke="#CBD5E1"
+                strokeWidth={2}
+                strokeDasharray="3 4"
+              />
+            </Svg>
+          )}
+        </View>
+      </Pressable>
+    );
+  }
+
+  // Full chart mode used inside Dados / Estatísticas tab
   const W = 334;
   const H = 120;
   const padT = 8;
@@ -54,9 +210,13 @@ export function DayChartCard({
   if (sorted.length >= 2) {
     const coords = sorted.map((p) => ({ x: mapX(p.hour), y: mapY(p.pvKw) }));
     pvLine = coords
-      .map((c, idx) => `${idx === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+      .map(
+        (c, idx) => `${idx === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`
+      )
       .join(" ");
-    pvArea = `${pvLine} L ${coords[coords.length - 1].x.toFixed(1)} ${(H - padB).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(H - padB).toFixed(1)} Z`;
+    pvArea = `${pvLine} L ${coords[coords.length - 1].x.toFixed(1)} ${(
+      H - padB
+    ).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(H - padB).toFixed(1)} Z`;
     lastPt = coords[coords.length - 1];
 
     if (hasMeter) {
@@ -94,7 +254,7 @@ export function DayChartCard({
                 { color: palette.link, fontFamily: FONTS.bold },
               ]}
             >
-              Ver estatísticas
+              Ver detalhes
             </Text>
           </Pressable>
         )}
@@ -165,7 +325,7 @@ export function DayChartCard({
               d={pvLine}
               fill="none"
               stroke={palette.gen}
-              strokeWidth={2.4}
+              strokeWidth={2.5}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -194,8 +354,10 @@ export function DayChartCard({
               <Circle
                 cx={lastPt.x}
                 cy={lastPt.y}
-                r={4}
-                fill={palette.gen}
+                r={4.2}
+                fill="#F5B700"
+                stroke={palette.gen}
+                strokeWidth={2}
               />
             )}
           </Svg>
@@ -244,6 +406,45 @@ export function DayChartCard({
 }
 
 const styles = StyleSheet.create({
+  heroCard: {
+    marginHorizontal: 16,
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  heroLeft: {
+    flex: 0.95,
+    gap: 2,
+    minWidth: 0,
+  },
+  heroLabel: {
+    fontSize: 13.5,
+  },
+  heroValRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 4,
+    marginTop: 2,
+  },
+  heroValue: {
+    fontSize: 27,
+    letterSpacing: -0.6,
+  },
+  heroUnit: {
+    fontSize: 13.5,
+  },
+  heroSub: {
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+  heroChartBox: {
+    flex: 1.05,
+    height: 64,
+    justifyContent: "center",
+  },
   header: {
     flexDirection: "row",
     alignItems: "center",

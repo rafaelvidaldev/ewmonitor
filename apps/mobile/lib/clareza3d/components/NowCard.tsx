@@ -1,252 +1,294 @@
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { Activity } from "lucide-react-native";
 import {
-  deriveGridColumnMeta,
-  formatKwPtBr,
-  formatPtBrNumber,
-} from "../domain/scenario";
-import { propertyUsageLabel } from "../domain/texts";
+  BatteryCharging,
+  Building2,
+  Home,
+  RadioTower,
+  Sun,
+} from "lucide-react-native";
+import { formatPtBrNumber } from "../domain/scenario";
 import type { PlantSnapshot } from "../domain/types";
 import { useClarezaTheme } from "../theme/ThemeContext";
-import { FLOW_COLORS, FONTS, RADII } from "../theme/tokens";
-import { Card } from "./Card";
+import { FONTS } from "../theme/tokens";
+
+function formatCompactKw(kw: number): string {
+  if (kw >= 20) {
+    const rounded = Math.round(kw * 10) / 10;
+    return Number.isInteger(rounded)
+      ? formatPtBrNumber(rounded, 0)
+      : formatPtBrNumber(rounded, 1);
+  }
+  return formatPtBrNumber(kw, 1);
+}
+
+interface MetricCardData {
+  key: string;
+  label: string;
+  value: string;
+  unit?: string;
+  subtitle: string;
+  icon: React.ReactNode;
+}
 
 export function NowCard({
   snapshot,
-  nowSentence,
 }: {
   snapshot: PlantSnapshot;
-  nowSentence: string;
+  nowSentence?: string;
 }) {
   const { palette } = useClarezaTheme();
+  const { hasMeter, hasBattery } = snapshot.capabilities;
 
-  if (!snapshot.capabilities.hasMeter) {
-    const kwp = snapshot.kwp > 0 ? snapshot.kwp : 1;
-    const pct = Math.min(100, Math.round((snapshot.pvKw / kwp) * 100));
-    return (
-      <Card>
-        <Text
-          style={[
-            styles.eyebrow,
-            { color: palette.sub, fontFamily: FONTS.bold },
-          ]}
-        >
-          AGORA
-        </Text>
-        <View style={styles.noMeterRow}>
-          <Text
-            style={[
-              styles.bigNum,
-              { color: palette.num, fontFamily: FONTS.extrabold },
-            ]}
-          >
-            {formatKwPtBr(snapshot.pvKw)}
-          </Text>
-          <View
-            style={[
-              styles.pctBadge,
-              { backgroundColor: palette.accentBg },
-            ]}
-          >
-            <Text
-              style={[
-                styles.pctText,
-                { color: palette.accentTx, fontFamily: FONTS.bold },
-              ]}
-            >
-              {pct}% da potência do sistema
-            </Text>
-          </View>
-        </View>
-        <Text
-          style={[
-            styles.sentence,
-            {
-              color: palette.text,
-              borderTopColor: palette.line,
-              fontFamily: FONTS.regular,
-            },
-          ]}
-        >
-          {nowSentence}
-        </Text>
-        <View
-          style={[
-            styles.meterHintBox,
-            { backgroundColor: palette.soft, borderColor: palette.line },
-          ]}
-        >
-          <Activity size={18} strokeWidth={1.8} color={palette.sub} />
-          <Text
-            style={[
-              styles.meterHintText,
-              { color: palette.sub, fontFamily: FONTS.medium },
-            ]}
-          >
-            Este sistema não possui medidor de consumo. Instale um medidor inteligente EnergieWende para acompanhar consumo da casa e crédito na rede em tempo real.
-          </Text>
-        </View>
-      </Card>
+  const ConsumptionIcon =
+    snapshot.property === "galpao" ? (
+      <Building2 size={15} strokeWidth={1.9} color={palette.text} />
+    ) : (
+      <Home size={15} strokeWidth={1.9} color={palette.text} />
     );
+
+  const cards: MetricCardData[] = [];
+
+  // 1. Solar generation (always present)
+  cards.push({
+    key: "solar",
+    label: "Solar",
+    value: formatCompactKw(Math.max(0, snapshot.pvKw)),
+    unit: "kW",
+    subtitle: "gerado pelos painéis",
+    icon: <Sun size={15} strokeWidth={1.9} color={palette.text} />,
+  });
+
+  // 2. Consumption (when smart meter / consumption telemetry exists)
+  if (hasMeter) {
+    const loadVal =
+      snapshot.loadKw !== null ? Math.abs(snapshot.loadKw) : null;
+    const consSub =
+      snapshot.property === "galpao"
+        ? "usado pelo comércio"
+        : snapshot.property === "solo"
+          ? "usado no sítio"
+          : "usado pela casa";
+
+    cards.push({
+      key: "consumo",
+      label: "Consumo",
+      value: loadVal !== null ? formatCompactKw(loadVal) : "—",
+      unit: loadVal !== null ? "kW" : undefined,
+      subtitle: loadVal !== null ? consSub : "aguardando medidor",
+      icon: ConsumptionIcon,
+    });
   }
 
-  const gridMeta = deriveGridColumnMeta(snapshot);
+  // 3. Battery (when hybrid system has battery)
+  if (hasBattery) {
+    const batKw = snapshot.batteryKw;
+    let batVal = "—";
+    let batUnit: string | undefined;
+    let batSub = "sem leitura de bateria";
+
+    if (batKw !== null) {
+      batVal = formatCompactKw(Math.abs(batKw));
+      batUnit = "kW";
+      if (batKw > 0.05) {
+        batSub =
+          snapshot.soc !== null
+            ? `carregando agora (${Math.round(snapshot.soc)}%)`
+            : "carregando agora";
+      } else if (batKw < -0.05) {
+        batSub =
+          snapshot.soc !== null
+            ? `entregando agora (${Math.round(snapshot.soc)}%)`
+            : "entregando agora";
+      } else {
+        batSub =
+          snapshot.soc !== null
+            ? `em espera (${Math.round(snapshot.soc)}%)`
+            : "em espera";
+      }
+    } else if (snapshot.soc !== null) {
+      batVal = `${Math.round(snapshot.soc)}`;
+      batUnit = "%";
+      batSub = "carga disponível";
+    }
+
+    cards.push({
+      key: "bateria",
+      label: "Bateria",
+      value: batVal,
+      unit: batUnit,
+      subtitle: batSub,
+      icon: <BatteryCharging size={15} strokeWidth={1.9} color={palette.text} />,
+    });
+  }
+
+  // 4. Grid exchange (always shown cleanly on 2nd slot for pure on-grid or 4th slot on 2x2)
+  let gridVal = "0,0";
+  let gridUnit: string | undefined = "kW";
+  let gridSub = "sem trocar com a rede";
+
+  if (snapshot.gridAvailable === false) {
+    gridVal = "0,0";
+    gridUnit = "kW";
+    gridSub = "sem energia da Celesc";
+  } else if (snapshot.gridKw !== null) {
+    const gAbs = Math.abs(snapshot.gridKw);
+    if (gAbs <= 0.05) {
+      gridVal = "0,0";
+      gridSub = "sem trocar com a rede";
+    } else if (snapshot.gridKw > 0.05) {
+      gridVal = formatCompactKw(gAbs);
+      gridSub = "injetando na rede";
+    } else {
+      gridVal = formatCompactKw(gAbs);
+      gridSub = "puxando da rede";
+    }
+  } else if (!hasMeter && !hasBattery) {
+    // Pure On-Grid without consumption meter exports its PV generation directly
+    gridVal = formatCompactKw(Math.max(0, snapshot.pvKw));
+    gridSub = snapshot.pvKw > 0.05 ? "injetando na rede" : "sem geração agora";
+  } else {
+    gridVal = "—";
+    gridUnit = undefined;
+    gridSub = "aguardando medidor";
+  }
+
+  cards.push({
+    key: "rede",
+    label: "Rede",
+    value: gridVal,
+    unit: gridUnit,
+    subtitle: gridSub,
+    icon: <RadioTower size={15} strokeWidth={1.9} color={palette.text} />,
+  });
+
+  // Chunk into clean 2-column rows
+  const rows: MetricCardData[][] = [];
+  for (let i = 0; i < cards.length; i += 2) {
+    rows.push(cards.slice(i, i + 2));
+  }
 
   return (
-    <Card>
+    <View style={styles.section}>
       <Text
         style={[
-          styles.eyebrow,
-          { color: palette.sub, fontFamily: FONTS.bold },
+          styles.heading,
+          { color: palette.text, fontFamily: FONTS.extrabold },
         ]}
       >
-        AGORA
+        Agora
       </Text>
 
-      <View style={styles.columns}>
-        <View style={styles.col}>
-          <View style={styles.labelRow}>
-            <View
-              style={[styles.dot, { backgroundColor: FLOW_COLORS.geracao }]}
-            />
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
-              style={[
-                styles.colLabel,
-                { color: palette.sub, fontFamily: FONTS.semibold },
-              ]}
-            >
-              Gerando
-            </Text>
-          </View>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            style={[
-              styles.colValue,
-              { color: palette.num, fontFamily: FONTS.extrabold },
-            ]}
-          >
-            {formatPtBrNumber(snapshot.pvKw, 1)} kW
-          </Text>
-        </View>
+      <View style={styles.rowsWrap}>
+        {rows.map((row, rIdx) => (
+          <View key={rIdx} style={styles.row}>
+            {row.map((card) => (
+              <View
+                key={card.key}
+                style={[styles.tile, { backgroundColor: palette.card }]}
+              >
+                <View style={styles.tileTop}>
+                  {card.icon}
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.tileLabel,
+                      { color: palette.text, fontFamily: FONTS.semibold },
+                    ]}
+                  >
+                    {card.label}
+                  </Text>
+                </View>
 
-        <View style={styles.col}>
-          <View style={styles.labelRow}>
-            <View
-              style={[styles.dot, { backgroundColor: FLOW_COLORS.consumo }]}
-            />
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
-              style={[
-                styles.colLabel,
-                { color: palette.sub, fontFamily: FONTS.semibold },
-              ]}
-            >
-              {propertyUsageLabel(snapshot.property)}
-            </Text>
-          </View>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            style={[
-              styles.colValue,
-              { color: palette.num, fontFamily: FONTS.extrabold },
-            ]}
-          >
-            {formatKwPtBr(snapshot.loadKw)}
-          </Text>
-        </View>
+                <View style={styles.tileValRow}>
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                    style={[
+                      styles.tileValue,
+                      { color: palette.num, fontFamily: FONTS.extrabold },
+                    ]}
+                  >
+                    {card.value}
+                  </Text>
+                  {card.unit ? (
+                    <Text
+                      style={[
+                        styles.tileUnit,
+                        { color: palette.num, fontFamily: FONTS.bold },
+                      ]}
+                    >
+                      {card.unit}
+                    </Text>
+                  ) : null}
+                </View>
 
-        <View style={styles.col}>
-          <View style={styles.labelRow}>
-            <View style={[styles.dot, { backgroundColor: gridMeta.color }]} />
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
-              style={[
-                styles.colLabel,
-                { color: palette.sub, fontFamily: FONTS.semibold },
-              ]}
-            >
-              {gridMeta.label}
-            </Text>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.tileSub,
+                    { color: palette.sub, fontFamily: FONTS.regular },
+                  ]}
+                >
+                  {card.subtitle}
+                </Text>
+              </View>
+            ))}
           </View>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            style={[
-              styles.colValue,
-              { color: palette.num, fontFamily: FONTS.extrabold },
-            ]}
-          >
-            {gridMeta.valueText}
-          </Text>
-        </View>
+        ))}
       </View>
-
-      <Text
-        style={[
-          styles.sentence,
-          {
-            color: palette.text,
-            borderTopColor: palette.line,
-            fontFamily: FONTS.regular,
-          },
-        ]}
-      >
-        {nowSentence}
-      </Text>
-    </Card>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  eyebrow: { fontSize: 13 },
-  columns: { flexDirection: "row", gap: 6 },
-  col: { flex: 1, gap: 2, minWidth: 0 },
-  labelRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  dot: { width: 7, height: 7, borderRadius: 3.5 },
-  colLabel: { fontSize: 11.5, flexShrink: 1 },
-  colValue: { fontSize: 17, letterSpacing: -0.3 },
-  sentence: {
-    fontSize: 14,
-    lineHeight: 20.3,
-    borderTopWidth: 1,
-    paddingTop: 10,
-    marginTop: 2,
+  section: {
+    paddingHorizontal: 16,
+    gap: 10,
   },
-  noMeterRow: {
+  heading: {
+    fontSize: 17,
+    letterSpacing: -0.2,
+  },
+  rowsWrap: {
+    gap: 10,
+  },
+  row: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  tile: {
+    flex: 1,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 4,
+    minWidth: 0,
+  },
+  tileTop: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    gap: 8,
+    gap: 6,
   },
-  bigNum: { fontSize: 30, letterSpacing: -0.6 },
-  pctBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: RADII.chip_pill,
+  tileLabel: {
+    fontSize: 13.5,
   },
-  pctText: { fontSize: 12 },
-  meterHintBox: {
+  tileValRow: {
     flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 10,
-    padding: 12,
-    borderRadius: RADII.bloco_interno,
-    borderWidth: 1,
+    alignItems: "baseline",
+    gap: 4,
     marginTop: 2,
   },
-  meterHintText: { flex: 1, fontSize: 12.5, lineHeight: 17.5 },
+  tileValue: {
+    fontSize: 27,
+    letterSpacing: -0.6,
+  },
+  tileUnit: {
+    fontSize: 13.5,
+  },
+  tileSub: {
+    fontSize: 11.5,
+    marginTop: 1,
+  },
 });

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, StyleSheet, Text, View } from "react-native";
+import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { WebView } from "react-native-webview";
-import { WifiOff } from "lucide-react-native";
+import { Maximize2, Minimize2, RotateCw, WifiOff } from "lucide-react-native";
 import type { SceneProps } from "../domain/types";
 import { FONTS, RADII } from "../theme/tokens";
 import { ANIMATED_PATHS } from "./animated-paths";
@@ -31,6 +31,7 @@ function buildPayload(sceneProps: SceneProps): ThreeScenePayload {
     },
     chips: model.chips,
     skyStops: [skyStops[0], skyStops[1], skyStops[2] ?? skyStops[1]],
+    showChips: sceneProps.showChips ?? false,
   };
 }
 
@@ -84,6 +85,10 @@ export function IsometricScene({
   isVisible = true,
   reduceMotion = false,
   onUserInteraction,
+  onPressExpand,
+  isExpanded = false,
+  showControls = true,
+  aspectRatio = 390 / 285,
 }: {
   sceneProps: SceneProps;
   accessibilityLabel: string;
@@ -93,9 +98,14 @@ export function IsometricScene({
   isVisible?: boolean;
   reduceMotion?: boolean;
   onUserInteraction?: () => void;
+  onPressExpand?: () => void;
+  isExpanded?: boolean;
+  showControls?: boolean;
+  aspectRatio?: number | null;
 }) {
   const webViewRef = useRef<WebView<unknown> | null>(null);
   const loadedRef = useRef(false);
+  const [spinning360, setSpinning360] = useState(false);
 
   const [appActive, setAppActive] = useState(AppState.currentState === "active");
   const [frozenByIdle, setFrozenByIdle] = useState(false);
@@ -149,13 +159,33 @@ export function IsometricScene({
     pushStateToWebView();
   }, [pushStateToWebView]);
 
+  const handleToggle360 = useCallback(() => {
+    resetIdleTimer();
+    setSpinning360((prev) => {
+      const next = !prev;
+      if (loadedRef.current && webViewRef.current) {
+        webViewRef.current.injectJavaScript(
+          `window.toggleSpin360 && window.toggleSpin360(${JSON.stringify(next)}); true;`
+        );
+      }
+      return next;
+    });
+  }, [resetIdleTimer]);
+
   return (
     <View
       accessible
       accessibilityRole="image"
       accessibilityLabel={accessibilityLabel}
       onTouchStart={resetIdleTimer}
-      style={[styles.frame, { backgroundColor: payload.skyStops[0] }]}
+      style={[
+        styles.frame,
+        aspectRatio === null ? styles.frameFlex : { aspectRatio },
+        {
+          backgroundColor:
+            sceneProps.time === "noite" ? "#0D183A" : "#EAEFF7",
+        },
+      ]}
     >
       <WebView<unknown>
         ref={webViewRef}
@@ -185,9 +215,58 @@ export function IsometricScene({
         </View>
       )}
 
-      {/* Top Overlay Pills (Weather & Updated Timestamp) */}
+      {/* Top Overlay Pills (Weather & Updated Timestamp when explicitly provided) */}
       {topLeftPill ? <View style={styles.topLeft}>{topLeftPill}</View> : null}
       {topRightPill ? <View style={styles.topRight}>{topRightPill}</View> : null}
+
+      {/* Bottom 3D Studio Controls (360° orbit + Fullscreen expand) matching visual reference */}
+      {showControls && (
+        <>
+          <Pressable
+            onPress={handleToggle360}
+            accessibilityRole="button"
+            accessibilityLabel="Girar cena 3D em 360 graus"
+            style={[
+              styles.spin360Btn,
+              spinning360 && styles.spin360BtnActive,
+            ]}
+          >
+            <RotateCw
+              size={14}
+              strokeWidth={2.2}
+              color={spinning360 ? "#FFFFFF" : "#14234B"}
+            />
+            <Text
+              style={[
+                styles.spin360Text,
+                {
+                  color: spinning360 ? "#FFFFFF" : "#14234B",
+                  fontFamily: FONTS.bold,
+                },
+              ]}
+            >
+              360°
+            </Text>
+          </Pressable>
+
+          {onPressExpand ? (
+            <Pressable
+              onPress={onPressExpand}
+              accessibilityRole="button"
+              accessibilityLabel={
+                isExpanded ? "Fechar tela cheia" : "Ampliar cena 3D"
+              }
+              style={styles.expandBtn}
+            >
+              {isExpanded ? (
+                <Minimize2 size={15} strokeWidth={2.1} color="#14234B" />
+              ) : (
+                <Maximize2 size={15} strokeWidth={2.1} color="#14234B" />
+              )}
+            </Pressable>
+          ) : null}
+        </>
+      )}
     </View>
   );
 }
@@ -195,9 +274,12 @@ export function IsometricScene({
 const styles = StyleSheet.create({
   frame: {
     width: "100%",
-    aspectRatio: 390 / 360,
     position: "relative",
     overflow: "hidden",
+  },
+  frameFlex: {
+    flex: 1,
+    width: "100%",
   },
   webview: {
     flex: 1,
@@ -236,5 +318,50 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 12,
     top: 12,
+  },
+  spin360Btn: {
+    position: "absolute",
+    left: 12,
+    bottom: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: "rgba(255,255,255,0.94)",
+    borderWidth: 1,
+    borderColor: "rgba(20,35,75,0.08)",
+    shadowColor: "#14234B",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  spin360BtnActive: {
+    backgroundColor: "#14234B",
+    borderColor: "#14234B",
+  },
+  spin360Text: {
+    fontSize: 12,
+    letterSpacing: 0.1,
+  },
+  expandBtn: {
+    position: "absolute",
+    right: 12,
+    bottom: 12,
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.94)",
+    borderWidth: 1,
+    borderColor: "rgba(20,35,75,0.08)",
+    shadowColor: "#14234B",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
   },
 });

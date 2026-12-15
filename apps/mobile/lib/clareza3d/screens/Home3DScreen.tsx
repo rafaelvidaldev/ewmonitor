@@ -21,6 +21,7 @@ import {
   Sun,
   Sunrise,
   Sunset,
+  X,
   ZapOff,
 } from "lucide-react-native";
 import { mobileFetch } from "../../api";
@@ -29,7 +30,6 @@ import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
 import { DayChartCard, type DayChartPoint } from "../components/DayChartCard";
 import { KpiGrid, type KpiItem } from "../components/KpiGrid";
-import { MonthCard } from "../components/MonthCard";
 import { NowCard } from "../components/NowCard";
 import { StatusBanner } from "../components/StatusBanner";
 import { TopBar } from "../components/TopBar";
@@ -46,51 +46,43 @@ import {
 } from "../domain/snapshot-to-scene";
 import { deriveTimeOfDay, getSunriseLabel } from "../domain/sun-time";
 import { buildScenarioCopy, formatHourHHMM } from "../domain/texts";
-import { fallbackWeather, weatherLabelPtBr } from "../domain/weather";
+import { fallbackWeather, mapWmoToWeather, weatherLabelPtBr } from "../domain/weather";
 import { EconomicDiagram } from "../scene/EconomicDiagram";
 import { IsometricScene } from "../scene/IsometricScene";
 import { useClarezaTheme } from "../theme/ThemeContext";
-import { FONTS, RADII, SPACING } from "../theme/tokens";
+import { FONTS } from "../theme/tokens";
 
-const MONTHS_PT = [
-  "Janeiro",
-  "Fevereiro",
-  "Março",
-  "Abril",
-  "Maio",
-  "Junho",
-  "Julho",
-  "Agosto",
-  "Setembro",
-  "Outubro",
-  "Novembro",
-  "Dezembro",
-];
+const weatherCache = new Map<
+  string,
+  { tempC: number | null; wmoCode: number | null; fetchedAt: number }
+>();
 
 function WeatherIcon({
   weather,
   time,
+  color = "#14234B",
 }: {
   weather: ReturnType<typeof fallbackWeather>;
   time: ReturnType<typeof deriveTimeOfDay>;
+  color?: string;
 }) {
-  if (time === "amanhecer") return <Sunrise size={16} strokeWidth={2} color="#15171C" />;
-  if (time === "por") return <Sunset size={16} strokeWidth={2} color="#15171C" />;
+  if (time === "amanhecer") return <Sunrise size={15} strokeWidth={2} color={color} />;
+  if (time === "por") return <Sunset size={15} strokeWidth={2} color={color} />;
   if (time === "noite" && (weather === "sol" || weather === "parcial")) {
-    return <Moon size={16} strokeWidth={2} color="#15171C" />;
+    return <Moon size={15} strokeWidth={2} color={color} />;
   }
   switch (weather) {
     case "sol":
-      return <Sun size={16} strokeWidth={2} color="#15171C" />;
+      return <Sun size={15} strokeWidth={2} color={color} />;
     case "parcial":
     case "nublado":
-      return <Cloud size={16} strokeWidth={2} color="#15171C" />;
+      return <Cloud size={15} strokeWidth={2} color={color} />;
     case "chuva":
-      return <CloudRain size={16} strokeWidth={2} color="#15171C" />;
+      return <CloudRain size={15} strokeWidth={2} color={color} />;
     case "tempestade":
-      return <CloudLightning size={16} strokeWidth={2} color="#15171C" />;
+      return <CloudLightning size={15} strokeWidth={2} color={color} />;
     case "neblina":
-      return <CloudFog size={16} strokeWidth={2} color="#15171C" />;
+      return <CloudFog size={15} strokeWidth={2} color={color} />;
   }
 }
 
@@ -115,17 +107,18 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
 
   const [refreshing, setRefreshing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [expanded3D, setExpanded3D] = useState(false);
+  const [liveWeather, setLiveWeather] = useState<{
+    tempC: number | null;
+    wmoCode: number | null;
+  }>({ tempC: null, wmoCode: null });
   const [dayReadings, setDayReadings] = useState<
     Array<{ ts: string; pv_w: string | null; load_w: string | null; grid_w: string | null }>
-  >([]);
-  const [dailyEnergy, setDailyEnergy] = useState<
-    Array<{ day: string; generated_kwh: string | null }>
   >([]);
 
   const loadDetail = useCallback(async () => {
     if (!selectedPlant) {
       setDayReadings([]);
-      setDailyEnergy([]);
       return;
     }
     try {
@@ -136,10 +129,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           load_w: string | null;
           grid_w: string | null;
         }>;
-        dailyEnergy: Array<{ day: string; generated_kwh: string | null }>;
       }>(`/api/plants/${selectedPlant.id}?range=day`);
       setDayReadings(res.readings ?? []);
-      setDailyEnergy(res.dailyEnergy ?? []);
     } catch {
       // handled gracefully
     }
@@ -164,17 +155,55 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     });
   }, [selectedPlant, getPlantProperty]);
 
+  useEffect(() => {
+    if (!snapshot) return;
+    const key = `${snapshot.lat.toFixed(2)},${snapshot.lon.toFixed(2)}`;
+    const cached = weatherCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < 15 * 60_000) {
+      setLiveWeather({ tempC: cached.tempC, wmoCode: cached.wmoCode });
+      return;
+    }
+    let cancelled = false;
+    fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${snapshot.lat}&longitude=${snapshot.lon}&current=temperature_2m,weather_code`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { current?: { temperature_2m?: number; weather_code?: number } } | null) => {
+        if (cancelled || !data?.current) return;
+        const tempC =
+          typeof data.current.temperature_2m === "number"
+            ? data.current.temperature_2m
+            : null;
+        const wmoCode =
+          typeof data.current.weather_code === "number"
+            ? data.current.weather_code
+            : null;
+        weatherCache.set(key, { tempC, wmoCode, fetchedAt: Date.now() });
+        setLiveWeather({ tempC, wmoCode });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot]);
+
   const computed = useMemo(() => {
     if (!snapshot) return null;
     const time = deriveTimeOfDay(snapshot.lat, snapshot.lon, now);
-    const weather = fallbackWeather(time);
+    const weather =
+      liveWeather.wmoCode !== null
+        ? mapWmoToWeather(liveWeather.wmoCode)
+        : fallbackWeather(time);
     const sunriseLabel = getSunriseLabel(snapshot.lat, snapshot.lon, now);
     const scenario = deriveScenario(snapshot, now);
     const copy = buildScenarioCopy(scenario, snapshot, { now, sunriseLabel });
-    const sceneProps = buildSceneProps(snapshot, weather, time, now);
+    const sceneProps = {
+      ...buildSceneProps(snapshot, weather, time, now),
+      showChips: false,
+    };
     const a11y = buildSceneAccessibilityLabel(snapshot, weather);
     return { time, weather, scenario, copy, sceneProps, a11y };
-  }, [snapshot, now]);
+  }, [snapshot, now, liveWeather]);
 
   // Build Day Chart points in local browser/device hour
   const chartPoints: DayChartPoint[] = useMemo(() => {
@@ -268,58 +297,6 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     return items;
   }, [selectedPlant, snapshot, tariffBrl, dayReadings]);
 
-  // Month summary from real data
-  const monthSummary = useMemo(() => {
-    const d = new Date();
-    const monthName = MONTHS_PT[d.getMonth()];
-    const dayOfMonth = d.getDate();
-    const monthPrefix = d.toISOString().slice(0, 7);
-    const currentMonthRows = dailyEnergy.filter((r) =>
-      r.day.startsWith(monthPrefix)
-    );
-    const sumFromDaily = currentMonthRows.reduce(
-      (acc, r) => acc + (Number(r.generated_kwh ?? 0) || 0),
-      0
-    );
-    const apiMonthKwh =
-      selectedPlant?.month_kwh !== null &&
-      selectedPlant?.month_kwh !== undefined &&
-      selectedPlant.month_kwh !== ""
-        ? Number(selectedPlant.month_kwh)
-        : null;
-    const monthKwh =
-      apiMonthKwh !== null
-        ? apiMonthKwh
-        : currentMonthRows.length > 0
-          ? sumFromDaily
-          : null;
-
-    const totalKwh =
-      selectedPlant?.total_kwh !== null &&
-      selectedPlant?.total_kwh !== undefined &&
-      selectedPlant.total_kwh !== ""
-        ? Number(selectedPlant.total_kwh)
-        : null;
-
-    let best: { label: string; kwh: number } | null = null;
-    for (const r of currentMonthRows) {
-      const v = Number(r.generated_kwh ?? 0);
-      if (v > 0 && (!best || v > best.kwh)) {
-        const [, mm, dd] = r.day.split("-");
-        best = { label: `${dd}/${mm}`, kwh: v };
-      }
-    }
-
-    return {
-      monthName,
-      dayOfMonth,
-      monthKwh,
-      totalKwh,
-      daysWithData: currentMonthRows.length,
-      best,
-    };
-  }, [dailyEnergy, selectedPlant]);
-
   if (loading && !selectedPlant) {
     return (
       <View style={[styles.centerBox, { backgroundColor: palette.bg }]}>
@@ -361,14 +338,36 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
 
   const cityKwpLine = `${snapshot.city} · ${formatPtBrNumber(snapshot.kwp, 1)} kWp`;
   const isOffline = computed.scenario === "offline";
-  const updatedText = isOffline
-    ? `Último dado ${formatHourHHMM(snapshot.lastUpdate)}`
-    : `Atualizado ${formatHourHHMM(snapshot.lastUpdate)}`;
-
+  const isFault = computed.scenario === "falha";
   const isIslandMode =
     computed.scenario === "queda" || computed.scenario === "backup";
 
+  const statusLabel = isOffline
+    ? "Sem sinal"
+    : isFault
+      ? "Falha"
+      : isIslandMode
+        ? "Na bateria"
+        : "Online";
+  const statusDotColor = isOffline || isFault
+    ? "#E5484D"
+    : isIslandMode
+      ? "#F59E0B"
+      : "#19B37A";
+
+  const weatherCondition = weatherLabelPtBr(computed.weather, computed.time);
+  const weatherText =
+    liveWeather.tempC !== null
+      ? `${Math.round(liveWeather.tempC)} °C · ${weatherCondition}`
+      : weatherCondition;
+
+  const todayKwh =
+    selectedPlant.today_kwh !== null && selectedPlant.today_kwh !== ""
+      ? Number(selectedPlant.today_kwh)
+      : null;
+
   const nowDecimalHour = now.getHours() + now.getMinutes() / 60;
+  const secondaryKpis = kpiItems.filter((k) => k.key !== "today_kwh");
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.bg }]}>
@@ -380,6 +379,16 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         onPressPlant={() => setPickerOpen(true)}
         onPressSupport={() => router.push("/support")}
         onPressNotifications={() => router.push("/notifications")}
+        statusLabel={statusLabel}
+        statusDotColor={statusDotColor}
+        weatherIcon={
+          <WeatherIcon
+            weather={computed.weather}
+            time={computed.time}
+            color={palette.text}
+          />
+        }
+        weatherText={weatherText}
       />
 
       <ScrollView
@@ -392,11 +401,11 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           />
         }
       >
-        {/* Scene Card (margin 12, radius 28, border 1) */}
+        {/* Architectural 3D Stage Card matching visual reference */}
         <View
           style={[
             styles.sceneCard,
-            { borderColor: palette.line },
+            { backgroundColor: palette.soft },
           ]}
         >
           {economicMode ? (
@@ -404,71 +413,33 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
               sceneProps={computed.sceneProps}
               accessibilityLabel={computed.a11y}
               paused={!isFocused || reduceMotion}
-              topLeftPill={
-                <View style={styles.pill}>
-                  <WeatherIcon weather={computed.weather} time={computed.time} />
-                  <Text style={styles.pillText}>
-                    {weatherLabelPtBr(computed.weather, computed.time)}
-                  </Text>
-                </View>
-              }
-              topRightPill={
-                <View style={styles.pill}>
-                  <View
-                    style={[
-                      styles.statusDot,
-                      {
-                        backgroundColor: isOffline ? "#FF7A1A" : "#19B37A",
-                      },
-                    ]}
-                  />
-                  <Text style={styles.pillSubText}>{updatedText}</Text>
-                </View>
-              }
             />
           ) : (
             <IsometricScene
               sceneProps={computed.sceneProps}
               accessibilityLabel={computed.a11y}
-              isVisible={isFocused}
+              isVisible={isFocused && !expanded3D}
               reduceMotion={reduceMotion}
+              onPressExpand={() => setExpanded3D(true)}
               offlineText={
-                computed.scenario === "offline"
+                isOffline
                   ? `Sem comunicação · ${formatHourHHMM(snapshot.lastUpdate)}`
                   : "Sem comunicação"
-              }
-              topLeftPill={
-                <View style={styles.pill}>
-                  <WeatherIcon weather={computed.weather} time={computed.time} />
-                  <Text style={styles.pillText}>
-                    {weatherLabelPtBr(computed.weather, computed.time)}
-                  </Text>
-                </View>
-              }
-              topRightPill={
-                <View style={styles.pill}>
-                  <View
-                    style={[
-                      styles.statusDot,
-                      {
-                        backgroundColor: isOffline ? "#FF7A1A" : "#19B37A",
-                      },
-                    ]}
-                  />
-                  <Text style={styles.pillSubText}>{updatedText}</Text>
-                </View>
               }
             />
           )}
         </View>
 
-        <StatusBanner
-          tone={computed.copy.tone}
-          title={computed.copy.title}
-          subtitle={computed.copy.subtitle}
-        />
+        {/* Show prominent banner only when an abnormal alert or outage occurs */}
+        {(computed.copy.tone !== "ok" || isIslandMode) && (
+          <StatusBanner
+            tone={computed.copy.tone}
+            title={computed.copy.title}
+            subtitle={computed.copy.subtitle}
+          />
+        )}
 
-        {/* Island Mode Card during grid outage (INSTRUCOES.md §9.2) */}
+        {/* Island Mode Card during grid outage */}
         {isIslandMode && (
           <Card
             style={{
@@ -547,29 +518,50 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
 
         <NowCard snapshot={snapshot} nowSentence={computed.copy.nowSentence} />
 
-        <KpiGrid items={kpiItems} />
-
         <DayChartCard
+          mode="hero"
           points={chartPoints}
           hasMeter={snapshot.capabilities.hasMeter}
           nowHour={nowDecimalHour}
-          summaryText={
-            chartPoints.length >= 2
-              ? `Curva medida hoje até ${formatHourHHMM(now)}.`
-              : null
-          }
+          todayKwh={todayKwh}
+          summaryText={null}
           onPressStats={() => router.push("/(tabs)/stats" as never)}
         />
 
-        <MonthCard
-          monthName={monthSummary.monthName}
-          dayOfMonth={monthSummary.dayOfMonth}
-          monthKwh={monthSummary.monthKwh}
-          totalKwh={monthSummary.totalKwh}
-          daysWithData={monthSummary.daysWithData}
-          maxDailyDay={monthSummary.best}
-        />
+        {secondaryKpis.length > 0 && <KpiGrid items={secondaryKpis} />}
       </ScrollView>
+
+      {/* Fullscreen Interactive 3D Modal */}
+      <Modal
+        visible={expanded3D}
+        animationType="slide"
+        onRequestClose={() => setExpanded3D(false)}
+      >
+        <View style={[styles.fullscreenWrap, { backgroundColor: palette.soft }]}>
+          <IsometricScene
+            sceneProps={computed.sceneProps}
+            accessibilityLabel={computed.a11y}
+            isVisible={isFocused && expanded3D}
+            reduceMotion={reduceMotion}
+            isExpanded
+            aspectRatio={null}
+            onPressExpand={() => setExpanded3D(false)}
+            offlineText={
+              isOffline
+                ? `Sem comunicação · ${formatHourHHMM(snapshot.lastUpdate)}`
+                : "Sem comunicação"
+            }
+          />
+          <Pressable
+            onPress={() => setExpanded3D(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Fechar tela cheia"
+            style={styles.closeFullscreenBtn}
+          >
+            <X size={20} strokeWidth={2.2} color="#14234B" />
+          </Pressable>
+        </View>
+      </Modal>
 
       {/* Plant Switcher Modal */}
       <Modal
@@ -654,29 +646,34 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   scrollContent: {
-    gap: SPACING.gap_entre_blocos,
+    gap: 14,
     paddingBottom: 24,
   },
   sceneCard: {
-    marginHorizontal: SPACING.margem_lateral_cartoes,
-    borderRadius: RADII.cena,
-    borderWidth: 1,
+    marginHorizontal: 16,
+    borderRadius: 24,
     overflow: "hidden",
   },
-  pill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingTop: 6,
-    paddingRight: 11,
-    paddingBottom: 6,
-    paddingLeft: 8,
-    borderRadius: 999,
-    backgroundColor: "rgba(255,255,255,0.92)",
+  fullscreenWrap: {
+    flex: 1,
+    position: "relative",
   },
-  pillText: { fontSize: 12.5, color: "#15171C", fontFamily: FONTS.bold },
-  pillSubText: { fontSize: 12, color: "#15171C", fontFamily: FONTS.semibold },
-  statusDot: { width: 7, height: 7, borderRadius: 3.5 },
+  closeFullscreenBtn: {
+    position: "absolute",
+    top: 46,
+    right: 16,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(255,255,255,0.95)",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#14234B",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 4,
+  },
   islandHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
   islandBtns: { flexDirection: "row", gap: 8, marginTop: 4 },
   islandBtn: {

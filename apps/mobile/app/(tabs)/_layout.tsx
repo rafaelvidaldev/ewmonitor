@@ -2,7 +2,7 @@ import React from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { Tabs } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BarChart2, Home, Smartphone, User, Wallet } from "lucide-react-native";
+import { BarChart2, Home, Layers, User } from "lucide-react-native";
 import { BRAND } from "../../lib/brand";
 import { useClarezaTheme } from "../../lib/clareza3d/theme/ThemeContext";
 import { FONTS } from "../../lib/clareza3d/theme/tokens";
@@ -11,20 +11,14 @@ const LOGO_DARK = require("../../assets/logo-dark.png");
 
 function ClarezaTabIcon({
   focused,
-  accentBg,
   children,
 }: {
   focused: boolean;
-  accentBg: string;
   children: React.ReactNode;
 }) {
   return (
-    <View
-      style={[
-        styles.pill,
-        focused ? { backgroundColor: accentBg } : undefined,
-      ]}
-    >
+    <View style={styles.tabIconWrap}>
+      {focused ? <View style={styles.activeTopBar} /> : null}
       {children}
     </View>
   );
@@ -113,8 +107,8 @@ export default function TabsLayout() {
             : "Início",
           tabBarIcon: ({ focused, color }) =>
             visualClareza3D ? (
-              <ClarezaTabIcon focused={focused} accentBg={palette.accentBg}>
-                <Home size={20} color={color} strokeWidth={1.85} />
+              <ClarezaTabIcon focused={focused}>
+                <Home size={20} color={color} strokeWidth={2} />
               </ClarezaTabIcon>
             ) : (
               <Text style={{ fontSize: 20, opacity: focused ? 1 : 0.65 }}>
@@ -124,16 +118,16 @@ export default function TabsLayout() {
         }}
       />
 
-      {/* Abas Clareza 3D */}
+      {/* Abas Clareza 3D (4 abas principais: Início, Dados, Dispositivos, Perfil) */}
       <Tabs.Screen
         name="stats"
         options={{
-          title: "Estatísticas",
+          title: "Dados",
           href: visualClareza3D ? undefined : null,
-          tabBarLabel: ({ focused }) => renderClarezaLabel("Estatísticas", focused),
+          tabBarLabel: ({ focused }) => renderClarezaLabel("Dados", focused),
           tabBarIcon: ({ focused, color }) => (
-            <ClarezaTabIcon focused={focused} accentBg={palette.accentBg}>
-              <BarChart2 size={20} color={color} strokeWidth={1.85} />
+            <ClarezaTabIcon focused={focused}>
+              <BarChart2 size={20} color={color} strokeWidth={2} />
             </ClarezaTabIcon>
           ),
         }}
@@ -142,24 +136,18 @@ export default function TabsLayout() {
         name="economy"
         options={{
           title: "Economia",
-          href: visualClareza3D ? undefined : null,
-          tabBarLabel: ({ focused }) => renderClarezaLabel("Economia", focused),
-          tabBarIcon: ({ focused, color }) => (
-            <ClarezaTabIcon focused={focused} accentBg={palette.accentBg}>
-              <Wallet size={20} color={color} strokeWidth={1.85} />
-            </ClarezaTabIcon>
-          ),
+          href: null,
         }}
       />
       <Tabs.Screen
         name="equipment"
         options={{
-          title: "Equipamentos",
+          title: "Dispositivos",
           href: visualClareza3D ? undefined : null,
-          tabBarLabel: ({ focused }) => renderClarezaLabel("Equipamentos", focused),
+          tabBarLabel: ({ focused }) => renderClarezaLabel("Dispositivos", focused),
           tabBarIcon: ({ focused, color }) => (
-            <ClarezaTabIcon focused={focused} accentBg={palette.accentBg}>
-              <Smartphone size={20} color={color} strokeWidth={1.85} />
+            <ClarezaTabIcon focused={focused}>
+              <Layers size={20} color={color} strokeWidth={2} />
             </ClarezaTabIcon>
           ),
         }}
@@ -171,8 +159,8 @@ export default function TabsLayout() {
           href: visualClareza3D ? undefined : null,
           tabBarLabel: ({ focused }) => renderClarezaLabel("Perfil", focused),
           tabBarIcon: ({ focused, color }) => (
-            <ClarezaTabIcon focused={focused} accentBg={palette.accentBg}>
-              <User size={20} color={color} strokeWidth={1.85} />
+            <ClarezaTabIcon focused={focused}>
+              <User size={20} color={color} strokeWidth={2} />
             </ClarezaTabIcon>
           ),
         }}
@@ -220,11 +208,19 @@ export default function TabsLayout() {
 }
 
 const styles = StyleSheet.create({
-  pill: {
-    width: 52,
-    height: 30,
-    borderRadius: 999,
+  tabIconWrap: {
+    width: 48,
+    height: 28,
     alignItems: "center",
     justifyContent: "center",
+    position: "relative",
+  },
+  activeTopBar: {
+    position: "absolute",
+    top: -7,
+    width: 24,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: "#F5B700",
   },
 });

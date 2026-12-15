@@ -41,6 +41,7 @@ export interface ThreeScenePayload {
     bat: ThreeChipConfig;
   };
   skyStops: [string, string, string];
+  showChips?: boolean;
 }
 
 declare global {
@@ -48,6 +49,7 @@ declare global {
     __INITIAL_SCENE__?: ThreeScenePayload;
     updateScene?: (payload: ThreeScenePayload) => void;
     setPaused?: (paused: boolean) => void;
+    toggleSpin360?: (force?: boolean) => boolean;
   }
 }
 
@@ -1502,6 +1504,12 @@ function bootstrap() {
 
   const projectChips = () => {
     if (!currentPayload) return;
+    if (currentPayload.showChips === false) {
+      for (const k of chipIds) {
+        chipEls[k].style.display = "none";
+      }
+      return;
+    }
     const m = models[currentPayload.property];
     const isNight = currentPayload.time === "noite";
     const bg = isNight ? "rgba(11,20,44,0.9)" : "rgba(255,255,255,0.94)";
@@ -1553,14 +1561,28 @@ function bootstrap() {
       mat.color.set(lit ? 0x9b6bff : 0x334155);
     });
 
-    // Sky & atmospheric lighting
+    // Sky & studio-architectural lighting
     const isNight = p.time === "noite";
     const isTwilight = p.time === "amanhecer" || p.time === "por";
     const rainy = p.weather === "chuva" || p.weather === "tempestade";
 
-    skyEl.style.background = `linear-gradient(180deg, ${p.skyStops[0]} 0%, ${p.skyStops[1]} 55%, ${p.skyStops[2]} 100%)`;
-    fog.color.set(p.skyStops[2]);
-    fog.density = p.weather === "neblina" ? 0.048 : rainy ? 0.022 : 0.012;
+    if (isNight) {
+      skyEl.style.background = "linear-gradient(180deg, #0D183A 0%, #162757 60%, #1E326D 100%)";
+      fog.color.set("#162757");
+      fog.density = 0.008;
+    } else if (isTwilight) {
+      skyEl.style.background = `linear-gradient(180deg, ${p.skyStops[0]} 0%, ${p.skyStops[1]} 55%, ${p.skyStops[2]} 100%)`;
+      fog.color.set(p.skyStops[2]);
+      fog.density = 0.007;
+    } else if (rainy || p.weather === "nublado") {
+      skyEl.style.background = "linear-gradient(180deg, #E3E8F1 0%, #DCE2ED 60%, #D3DCEB 100%)";
+      fog.color.set("#DCE2ED");
+      fog.density = p.weather === "neblina" ? 0.032 : 0.008;
+    } else {
+      skyEl.style.background = "linear-gradient(180deg, #F0F3F9 0%, #EAEFF7 60%, #E3EAF4 100%)";
+      fog.color.set("#EAEFF7");
+      fog.density = p.weather === "neblina" ? 0.032 : 0.004;
+    }
 
     stars.visible = isNight && (p.weather === "sol" || p.weather === "parcial");
     cloudGroup.visible =
@@ -1568,32 +1590,32 @@ function bootstrap() {
     rain.lines.visible = rainy;
 
     if (isNight) {
-      hemi.color.set(0x3a5899);
-      hemi.groundColor.set(0x162038);
-      hemi.intensity = 0.65;
-      sunLight.color.set(0x88aae8);
-      sunLight.intensity = 0.68;
+      hemi.color.set(0x4b6cb7);
+      hemi.groundColor.set(0x182342);
+      hemi.intensity = 0.72;
+      sunLight.color.set(0x95b6f0);
+      sunLight.intensity = 0.75;
       sunLight.position.set(10, 14, -8);
     } else if (isTwilight) {
-      hemi.color.set(0xffb478);
-      hemi.groundColor.set(0x4a4258);
-      hemi.intensity = 0.85;
-      sunLight.color.set(0xffa458);
+      hemi.color.set(0xffc694);
+      hemi.groundColor.set(0x635b73);
+      hemi.intensity = 0.95;
+      sunLight.color.set(0xffb470);
       sunLight.intensity = 1.65;
       sunLight.position.set(-14, 7, 10);
     } else if (rainy || p.weather === "nublado") {
-      hemi.color.set(0x9cb2c9);
-      hemi.groundColor.set(0x47525e);
-      hemi.intensity = 0.95;
-      sunLight.color.set(0xdde6f2);
-      sunLight.intensity = 0.9;
+      hemi.color.set(0xd7e1ee);
+      hemi.groundColor.set(0x8896a8);
+      hemi.intensity = 1.08;
+      sunLight.color.set(0xeef3fa);
+      sunLight.intensity = 1.05;
       sunLight.position.set(9, 15, 8);
     } else {
-      hemi.color.set(0xb3dbff);
-      hemi.groundColor.set(0x445940);
-      hemi.intensity = 0.92;
-      sunLight.color.set(0xfff7e8);
-      sunLight.intensity = 2.15;
+      hemi.color.set(0xf0f6ff);
+      hemi.groundColor.set(0xb9c7d9);
+      hemi.intensity = 1.15;
+      sunLight.color.set(0xfffaf0);
+      sunLight.intensity = 1.85;
       sunLight.position.set(11, 16, 9);
     }
 
@@ -1627,25 +1649,32 @@ function bootstrap() {
     projectChips();
   };
 
+  let spinning360 = false;
+
   window.updateScene = (payload: ThreeScenePayload) => {
     applyPayload(payload);
   };
   window.setPaused = (nextPaused: boolean) => {
     paused = nextPaused;
   };
+  window.toggleSpin360 = (force?: boolean) => {
+    spinning360 = typeof force === "boolean" ? force : !spinning360;
+    return spinning360;
+  };
 
-  // Gentle horizontal drag-to-orbit (±25 deg) without breaking vertical page scroll
+  // Full 360-degree horizontal drag-to-orbit without breaking vertical page scroll
   let dragging = false;
   let lastX = 0;
   renderer.domElement.addEventListener("pointerdown", (e) => {
     dragging = true;
+    spinning360 = false;
     lastX = e.clientX;
   });
   window.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     const dx = e.clientX - lastX;
     lastX = e.clientX;
-    targetYaw = Math.max(-0.44, Math.min(0.44, targetYaw - dx * 0.005));
+    targetYaw -= dx * 0.008;
   });
   window.addEventListener("pointerup", () => {
     dragging = false;
@@ -1670,13 +1699,14 @@ function bootstrap() {
     if (paused) return;
     accSec += dt;
 
+    if (spinning360 && !dragging) {
+      targetYaw += dt * 0.55;
+    }
+
     if (Math.abs(targetYaw - yawOffset) > 0.0005) {
-      yawOffset += (targetYaw - yawOffset) * 0.14;
+      yawOffset += (targetYaw - yawOffset) * 0.16;
       updateCamera();
       projectChips();
-    } else if (!dragging && Math.abs(targetYaw) > 0.001) {
-      // Gently ease back toward default hero angle if untouched
-      targetYaw *= 0.992;
     }
 
     (Object.values(flowVisuals) as FlowVisual[]).forEach((fv) => fv.update(accSec));
