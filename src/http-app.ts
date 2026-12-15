@@ -458,8 +458,11 @@ export async function handleRequest(
 
         const detail = await withUserRls(auth.userId, async (client) => {
           const plantRes = await client.query(
-            `SELECT id, tenant_id, provider_account_id, provider_plant_id, name, kwp, kind, has_battery, city, timezone, active
-             FROM monitor.plants WHERE id = $1`,
+            `SELECT p.id, p.tenant_id, p.provider_account_id, p.provider_plant_id, p.name, p.kwp, p.kind, p.has_battery, p.city, p.timezone, p.active,
+                    pa.provider
+             FROM monitor.plants p
+             LEFT JOIN monitor.provider_accounts pa ON pa.id = p.provider_account_id
+             WHERE p.id = $1`,
             [plantId]
           );
           if (plantRes.rows.length === 0) return null;
@@ -491,10 +494,14 @@ export async function handleRequest(
             ),
             client.query(
               `SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
-               FROM monitor.inverter_readings
-               WHERE plant_id = $1 AND ts >= now() - $2::interval
-               ORDER BY ts ASC
-               LIMIT 1500`,
+               FROM (
+                 SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
+                 FROM monitor.inverter_readings
+                 WHERE plant_id = $1 AND ts >= now() - $2::interval
+                 ORDER BY ts DESC
+                 LIMIT 2500
+               ) sub
+               ORDER BY ts ASC`,
               [plantId, intervalSql]
             ),
             client.query(

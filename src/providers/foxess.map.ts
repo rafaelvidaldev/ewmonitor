@@ -267,3 +267,19 @@ export function mapFoxEssRealQueryToInverterReading(
     raw: result,
   };
 }
+
+/**
+ * Extracts per-inverter MPPT telemetry directly from the already-fetched
+ * FoxESS `/op/v0/device/real/query` payload stored in `readings.raw`,
+ * eliminating duplicate real-time API queries per cycle.
+ */
+export function extractFoxEssInverterReadingsFromRaw(
+  providerPlantId: string,
+  ts: Date,
+  raw: unknown
+): NormalizedInverterReading[] {
+  if (!raw || typeof raw !== "object") return [];
+  const rec = raw as FoxEssRealQueryResult;
+  if (!Array.isArray(rec.datas) || rec.datas.length === 0) return [];
+  return [mapFoxEssRealQueryToInverterReading(providerPlantId, rec, ts)];
+}

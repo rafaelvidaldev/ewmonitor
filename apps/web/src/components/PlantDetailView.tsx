@@ -94,9 +94,10 @@ interface InteractiveTimeChartProps {
     label: string;
     color: string;
     dashed?: boolean;
-    points: Array<{ ts: Date; value: number }>;
+    points: Array<{ ts: Date; value: number | null }>;
   }>;
   unit: string;
+  maxGapMs?: number;
 }
 
 function InteractiveTimeChart({
@@ -104,31 +105,56 @@ function InteractiveTimeChart({
   subtitle,
   series,
   unit,
+  maxGapMs = 35 * 60_000,
 }: InteractiveTimeChartProps) {
   const [zoom, setZoom] = useState<1 | 2 | 4>(1);
   const [panPct, setPanPct] = useState(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const primary = series[0]?.points ?? [];
-  const totalCount = primary.length;
+  const validPrimary = useMemo(
+    () => primary.filter((p): p is { ts: Date; value: number } => p.value !== null),
+    [primary]
+  );
 
-  const { startIdx, endIdx } = useMemo(() => {
-    if (totalCount <= 2 || zoom === 1) {
-      return { startIdx: 0, endIdx: totalCount };
+  const { windowStartMs, windowEndMs } = useMemo(() => {
+    const allTs: number[] = [];
+    for (const s of series) {
+      for (const p of s.points) {
+        if (p.value !== null) allTs.push(p.ts.getTime());
+      }
     }
-    const windowSize = Math.max(2, Math.ceil(totalCount / zoom));
-    const maxStart = Math.max(0, totalCount - windowSize);
-    const start = Math.round((panPct / 100) * maxStart);
-    return { startIdx: start, endIdx: Math.min(totalCount, start + windowSize) };
-  }, [totalCount, zoom, panPct]);
+    if (allTs.length < 2) {
+      return { windowStartMs: 0, windowEndMs: 1 };
+    }
+    const minT = Math.min(...allTs);
+    const maxT = Math.max(...allTs);
+    const fullSpan = Math.max(60_000, maxT - minT);
+    if (zoom === 1) {
+      return { windowStartMs: minT, windowEndMs: minT + fullSpan };
+    }
+    const winSpan = fullSpan / zoom;
+    const maxStart = minT + (fullSpan - winSpan);
+    const start = minT + (panPct / 100) * (maxStart - minT);
+    return { windowStartMs: start, windowEndMs: start + winSpan };
+  }, [series, zoom, panPct]);
 
   const slicedSeries = useMemo(
     () =>
       series.map((s) => ({
         ...s,
-        points: s.points.slice(startIdx, endIdx),
+        points: s.points.filter((p) => {
+          const t = p.ts.getTime();
+          return p.value !== null && t >= windowStartMs && t <= windowEndMs;
+        }) as Array<{ ts: Date; value: number }>,
       })),
-    [series, startIdx, endIdx]
+    [series, windowStartMs, windowEndMs]
+  );
+
+  const visiblePrimary = slicedSeries[0]?.points ?? [];
+  const totalNonNull = useMemo(
+    () => slicedSeries.reduce((acc, s) => acc + s.points.length, 0),
+    [slicedSeries]
   );
 
   const maxVal = useMemo(() => {
@@ -149,8 +175,13 @@ function InteractiveTimeChart({
   const padB = 26;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
+  const timeSpanMs = Math.max(1, windowEndMs - windowStartMs);
 
-  const visibleCount = slicedSeries[0]?.points.length ?? 0;
+  const timeToX = (tsMs: number) =>
+    padL + ((tsMs - windowStartMs) / timeSpanMs) * plotW;
+
+  const hoverAnchorPt =
+    hoverIdx !== null ? visiblePrimary[hoverIdx] ?? null : null;
 
   return (
     <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5 space-y-3">
@@ -181,7 +212,11 @@ function InteractiveTimeChart({
       </div>
 
       {/* Legend */}
-      <div className="flex flex-wrap gap-3 text-xs">
+      <div
+        className={`flex flex-wrap gap-x-3 gap-y-1.5 text-xs ${
+          series.length > 10 ? "max-h-14 overflow-y-auto pr-1" : ""
+        }`}
+      >
         {series.map((s) => (
           <span key={s.id} className="inline-flex items-center gap-1.5 text-slate-300">
             <span
@@ -196,7 +231,7 @@ function InteractiveTimeChart({
         ))}
       </div>
 
-      {visibleCount < 2 ? (
+      {validPrimary.length < 2 || totalNonNull < 2 ? (
         <p className="text-xs text-slate-500 py-10 text-center">
           Aguardando mais leituras no período selecionado para desenhar o gráfico.
         </p>
@@ -207,10 +242,21 @@ function InteractiveTimeChart({
             className="w-full h-52 select-none"
             onMouseLeave={() => setHoverIdx(null)}
             onMouseMove={(e) => {
+              if (visiblePrimary.length === 0) return;
               const rect = e.currentTarget.getBoundingClientRect();
               const relX = ((e.clientX - rect.left) / rect.width) * width;
               const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
-              setHoverIdx(Math.round(ratio * (visibleCount - 1)));
+              const targetMs = windowStartMs + ratio * timeSpanMs;
+              let bestIdx = 0;
+              let bestDiff = Infinity;
+              for (let i = 0; i < visiblePrimary.length; i += 1) {
+                const diff = Math.abs(visiblePrimary[i].ts.getTime() - targetMs);
+                if (diff < bestDiff) {
+                  bestDiff = diff;
+                  bestIdx = i;
+                }
+              }
+              setHoverIdx(bestIdx);
             }}
           >
             {/* Horizontal grid lines */}
@@ -239,14 +285,18 @@ function InteractiveTimeChart({
               );
             })}
 
-            {/* Lines */}
+            {/* Lines (splitting segments cleanly across missing gaps so null never drops to zero) */}
             {slicedSeries.map((s) => {
               if (s.points.length < 2) return null;
               const d = s.points
                 .map((p, i) => {
-                  const x = padL + (i / Math.max(1, s.points.length - 1)) * plotW;
+                  const x = timeToX(p.ts.getTime());
                   const y = padT + plotH * (1 - p.value / maxVal);
-                  return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+                  const prev = i > 0 ? s.points[i - 1] : null;
+                  const isGap =
+                    prev !== null &&
+                    p.ts.getTime() - prev.ts.getTime() > maxGapMs;
+                  return `${i === 0 || isGap ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
                 })
                 .join(" ");
               return (
@@ -264,11 +314,11 @@ function InteractiveTimeChart({
             })}
 
             {/* Hover crosshair */}
-            {hoverIdx !== null && hoverIdx < visibleCount && (
+            {hoverAnchorPt && (
               <line
-                x1={padL + (hoverIdx / Math.max(1, visibleCount - 1)) * plotW}
+                x1={timeToX(hoverAnchorPt.ts.getTime())}
                 y1={padT}
-                x2={padL + (hoverIdx / Math.max(1, visibleCount - 1)) * plotW}
+                x2={timeToX(hoverAnchorPt.ts.getTime())}
                 y2={padT + plotH}
                 stroke="rgba(255,255,255,0.35)"
                 strokeDasharray="3 3"
@@ -276,47 +326,47 @@ function InteractiveTimeChart({
             )}
 
             {/* X-axis labels */}
-            {[0, Math.floor((visibleCount - 1) / 2), visibleCount - 1].map(
-              (idx) => {
-                const pt = slicedSeries[0].points[idx];
-                if (!pt) return null;
-                const x = padL + (idx / Math.max(1, visibleCount - 1)) * plotW;
-                return (
-                  <text
-                    key={idx}
-                    x={x}
-                    y={height - 6}
-                    textAnchor={
-                      idx === 0
-                        ? "start"
-                        : idx === visibleCount - 1
-                          ? "end"
-                          : "middle"
-                    }
-                    fill="#64748B"
-                    fontSize="10"
-                  >
-                    {pt.ts.toLocaleString("pt-BR", {
-                      day: "2-digit",
-                      month: "2-digit",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </text>
-                );
-              }
-            )}
+            {[0, 0.5, 1].map((frac, idx) => {
+              const labelDate = new Date(windowStartMs + frac * timeSpanMs);
+              const x = padL + frac * plotW;
+              return (
+                <text
+                  key={idx}
+                  x={x}
+                  y={height - 6}
+                  textAnchor={idx === 0 ? "start" : idx === 2 ? "end" : "middle"}
+                  fill="#64748B"
+                  fontSize="10"
+                >
+                  {labelDate.toLocaleString("pt-BR", {
+                    day: "2-digit",
+                    month: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </text>
+              );
+            })}
           </svg>
 
           {/* Interactive Tooltip */}
-          {hoverIdx !== null && slicedSeries[0]?.points[hoverIdx] && (
+          {hoverAnchorPt && (
             <div className="mt-2 rounded-xl bg-[#070B14]/95 border border-white/10 px-3.5 py-2 text-xs flex flex-wrap items-center gap-4 tabular-nums">
               <span className="text-slate-400 font-medium">
-                {slicedSeries[0].points[hoverIdx].ts.toLocaleString("pt-BR")}
+                {hoverAnchorPt.ts.toLocaleString("pt-BR")}
               </span>
-              {slicedSeries.map((s) => {
-                const pt = s.points[hoverIdx];
-                if (!pt) return null;
+              {slicedSeries.slice(0, 14).map((s) => {
+                let nearest: { ts: Date; value: number } | null = null;
+                let bestDiff = Infinity;
+                const target = hoverAnchorPt.ts.getTime();
+                for (const pt of s.points) {
+                  const diff = Math.abs(pt.ts.getTime() - target);
+                  if (diff < bestDiff) {
+                    bestDiff = diff;
+                    nearest = pt;
+                  }
+                }
+                if (!nearest || bestDiff > maxGapMs) return null;
                 return (
                   <span key={s.id} className="inline-flex items-center gap-1.5">
                     <span
@@ -325,7 +375,7 @@ function InteractiveTimeChart({
                     />
                     <span className="text-slate-300">{s.label}:</span>
                     <strong className="text-white">
-                      {pt.value.toFixed(2)} {unit}
+                      {nearest.value.toFixed(2)} {unit}
                     </strong>
                   </span>
                 );
@@ -441,12 +491,14 @@ export function PlantDetailView({
     return map;
   }, [detail.inverterReadings]);
 
-  // Power series (current period + optional previous day comparison in day mode)
+  // Power series (filter null collector gaps so missing telemetry never draws fake spikes to 0)
   const plantPowerSeries = useMemo(() => {
-    const currentPoints = detail.readings.map((r) => ({
-      ts: new Date(r.ts),
-      value: Number(r.pv_w ?? 0) / 1000,
-    }));
+    const currentPoints = detail.readings
+      .filter((r) => r.pv_w !== null && r.pv_w !== undefined)
+      .map((r) => ({
+        ts: new Date(r.ts),
+        value: Number(r.pv_w) / 1000,
+      }));
     const list: InteractiveTimeChartProps["series"] = [
       {
         id: "current",
@@ -462,16 +514,21 @@ export function PlantDetailView({
     ];
 
     if (range === "day" && (detail.prevDayReadings?.length ?? 0) >= 2) {
-      list.push({
-        id: "prev",
-        label: "Dia anterior",
-        color: "#94A3B8",
-        dashed: true,
-        points: detail.prevDayReadings!.map((r) => ({
+      const prevPoints = detail.prevDayReadings!
+        .filter((r) => r.pv_w !== null && r.pv_w !== undefined)
+        .map((r) => ({
           ts: new Date(new Date(r.ts).getTime() + 24 * 3600 * 1000),
-          value: Number(r.pv_w ?? 0) / 1000,
-        })),
-      });
+          value: Number(r.pv_w) / 1000,
+        }));
+      if (prevPoints.length >= 2) {
+        list.push({
+          id: "prev",
+          label: "Dia anterior",
+          color: "#94A3B8",
+          dashed: true,
+          points: prevPoints,
+        });
+      }
     }
     return list;
   }, [detail.readings, detail.prevDayReadings, range]);
@@ -496,13 +553,82 @@ export function PlantDetailView({
           const m = (r.mppts ?? []).find((x) => x.index === idx);
           return {
             ts: new Date(r.ts),
-            value: Number(m?.powerW ?? 0) / 1000,
+            value: m?.powerW !== null && m?.powerW !== undefined ? Number(m.powerW) / 1000 : null,
           };
         }),
       }));
   }, [readingsByDevice, activeDeviceId]);
 
   const latest = detail.readings[detail.readings.length - 1];
+  const latestWithPv = useMemo(() => {
+    for (let i = detail.readings.length - 1; i >= 0; i -= 1) {
+      if (detail.readings[i]?.pv_w !== null && detail.readings[i]?.pv_w !== undefined) {
+        return detail.readings[i];
+      }
+    }
+    return null;
+  }, [detail.readings]);
+
+  const latestWithVoltage = useMemo(() => {
+    for (let i = detail.readings.length - 1; i >= 0; i -= 1) {
+      if (
+        detail.readings[i]?.grid_voltage_v !== null &&
+        detail.readings[i]?.grid_voltage_v !== undefined
+      ) {
+        return detail.readings[i];
+      }
+    }
+    return null;
+  }, [detail.readings]);
+
+  const inverterAggregateKpi = useMemo(() => {
+    if (inverters.length === 0) return { acPowerW: null, gridVoltageV: null };
+    let acSum = 0;
+    let hasAc = false;
+    let voltSum = 0;
+    let voltCount = 0;
+    for (const inv of inverters) {
+      const list = readingsByDevice.get(inv.id) ?? [];
+      const lastInv = list[list.length - 1];
+      if (!lastInv) continue;
+      if (lastInv.ac_power_w !== null && lastInv.ac_power_w !== undefined) {
+        acSum += Number(lastInv.ac_power_w);
+        hasAc = true;
+      }
+      if (lastInv.grid_voltage_v !== null && lastInv.grid_voltage_v !== undefined) {
+        voltSum += Number(lastInv.grid_voltage_v);
+        voltCount += 1;
+      }
+    }
+    return {
+      acPowerW: hasAc ? acSum : null,
+      gridVoltageV: voltCount > 0 ? voltSum / voltCount : null,
+    };
+  }, [inverters, readingsByDevice]);
+
+  const pvDisplayW =
+    latest?.pv_w !== null && latest?.pv_w !== undefined
+      ? Number(latest.pv_w)
+      : latestWithPv?.pv_w !== null && latestWithPv?.pv_w !== undefined
+        ? Number(latestWithPv.pv_w)
+        : inverterAggregateKpi.acPowerW;
+  const pvFallbackHint =
+    latest?.pv_w === null && latestWithPv?.ts
+      ? `Última leitura às ${new Date(latestWithPv.ts).toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}`
+      : latest?.pv_w === null && inverterAggregateKpi.acPowerW !== null
+        ? "Soma AC dos inversores"
+        : null;
+
+  const gridVoltageDisplay =
+    latest?.grid_voltage_v !== null && latest?.grid_voltage_v !== undefined
+      ? Number(latest.grid_voltage_v)
+      : latestWithVoltage?.grid_voltage_v !== null &&
+          latestWithVoltage?.grid_voltage_v !== undefined
+        ? Number(latestWithVoltage.grid_voltage_v)
+        : inverterAggregateKpi.gridVoltageV;
   const dailySlice = detail.dailyEnergy.slice(
     range === "week" ? -7 : range === "month" ? -30 : -14
   );
@@ -578,23 +704,32 @@ export function PlantDetailView({
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Potência PV Agora</p>
           <p className="text-2xl font-bold text-sky-400 mt-1">
-            {latest?.pv_w ? `${(Number(latest.pv_w) / 1000).toFixed(2)} kW` : "—"}
+            {pvDisplayW !== null ? `${(pvDisplayW / 1000).toFixed(2)} kW` : "—"}
           </p>
+          {pvFallbackHint && (
+            <p className="text-[11px] text-slate-400 mt-0.5">{pvFallbackHint}</p>
+          )}
         </div>
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Energia da Celesc</p>
           <p className="text-2xl font-bold text-white mt-1">
-            {latest?.grid_voltage_v
-              ? `${Number(latest.grid_voltage_v).toFixed(1)} V`
-              : "—"}
+            {gridVoltageDisplay !== null
+              ? `${gridVoltageDisplay.toFixed(1)} V`
+              : latest?.grid_status === "on"
+                ? "Normal"
+                : latest?.grid_status === "off"
+                  ? "Sem rede"
+                  : "—"}
           </p>
         </div>
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Bateria</p>
           <p className="text-2xl font-bold text-emerald-400 mt-1">
-            {latest?.battery_soc
+            {latest?.battery_soc !== null && latest?.battery_soc !== undefined
               ? `${Math.round(Number(latest.battery_soc))}%`
-              : "—"}
+              : detail.plant.has_battery
+                ? "—"
+                : "Não possui"}
           </p>
         </div>
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
@@ -615,6 +750,13 @@ export function PlantDetailView({
           subtitle="Passe o mouse para ver valores exatos e use o zoom para inspecionar quedas."
           series={plantPowerSeries}
           unit="kW"
+          maxGapMs={
+            range === "month"
+              ? 6 * 3600_000
+              : range === "week"
+                ? 2 * 3600_000
+                : 35 * 60_000
+          }
         />
 
         <div className="space-y-2">
@@ -639,6 +781,13 @@ export function PlantDetailView({
             subtitle="Compare cada entrada MPPT no mesmo horário para identificar sombreamento ou string aberta."
             series={mpptSeries}
             unit="kW"
+            maxGapMs={
+              range === "month"
+                ? 6 * 3600_000
+                : range === "week"
+                  ? 2 * 3600_000
+                  : 35 * 60_000
+            }
           />
         </div>
       </div>

@@ -22,16 +22,23 @@ import type {
   PlantRef,
   ProviderKind,
 } from "../domain/types.js";
-import { extractHuaweiInverterReadingsFromRaw } from "../providers/huawei.map.js";
+import { extractFoxEssInverterReadingsFromRaw } from "../providers/foxess.map.js";
+import {
+  extractHuaweiInverterReadingsFromRaw,
+  type HuaweiDeviceRaw,
+} from "../providers/huawei.map.js";
+import { extractIntelbrasEnergyTodayFromRaw } from "../providers/intelbras.map.js";
 import { dispatchAlertNotifications } from "./notify.js";
 import {
   createProviderAdapter,
   type ProviderAccountRecord,
 } from "./provider-factory.js";
-import { decryptCredentialPayload } from "./secrets.js";
+import { decryptCredentialPayload, encryptCredentialPayload } from "./secrets.js";
 
 const DEVICE_SYNC_INTERVAL_MS = 6 * 60 * 60_000;
 const HUAWEI_DAILY_INTERVAL_MS = 30 * 60_000;
+const FRONIUS_DAILY_INTERVAL_MS = 15 * 60_000;
+const FOXESS_DAILY_INTERVAL_MS = 30 * 60_000;
 const UNNEST_CHUNK_SIZE = 300;
 
 export interface AccountTiming {
@@ -70,6 +77,8 @@ interface PlantDbRow {
 
 interface AccountDbRow extends ProviderAccountRecord {
   encrypted_payload: string | null;
+  encrypted_session: string | null;
+  session_updated_at: Date | null;
   last_ok_at: Date | null;
 }
 
@@ -129,6 +138,7 @@ async function bulkUpsertDevices(
     kind: "inverter" | "battery" | "meter" | "other";
     model: string | null;
     serial: string | null;
+    devTypeId?: number | null;
   }>
 ): Promise<void> {
   if (devices.length === 0) return;
@@ -142,24 +152,27 @@ async function bulkUpsertDevices(
   for (let i = 0; i < rows.length; i += UNNEST_CHUNK_SIZE) {
     const slice = rows.slice(i, i + UNNEST_CHUNK_SIZE);
     await db.query(
-      `INSERT INTO monitor.devices (plant_id, provider_device_id, kind, model, serial)
+      `INSERT INTO monitor.devices (plant_id, provider_device_id, kind, model, serial, dev_type_id)
        SELECT * FROM unnest(
          $1::uuid[],
          $2::text[],
          $3::text[],
          $4::text[],
-         $5::text[]
+         $5::text[],
+         $6::integer[]
        )
        ON CONFLICT (plant_id, provider_device_id) DO UPDATE SET
          kind = EXCLUDED.kind,
          model = COALESCE(EXCLUDED.model, monitor.devices.model),
-         serial = COALESCE(EXCLUDED.serial, monitor.devices.serial)`,
+         serial = COALESCE(EXCLUDED.serial, monitor.devices.serial),
+         dev_type_id = COALESCE(EXCLUDED.dev_type_id, monitor.devices.dev_type_id)`,
       [
         slice.map((x) => x.plantId),
         slice.map((x) => x.providerDeviceId),
         slice.map((x) => x.kind),
         slice.map((x) => x.model),
         slice.map((x) => x.serial),
+        slice.map((x) => x.devTypeId ?? null),
       ]
     );
   }
@@ -255,7 +268,11 @@ async function bulkUpsertDailyEnergy(
         plantId: row.plantId,
         item: {
           ...prev.item,
-          generatedKwh: row.item.generatedKwh ?? prev.item.generatedKwh,
+          generatedKwh:
+            row.item.generatedKwh !== null &&
+            (row.item.generatedKwh > 0 || (prev.item.generatedKwh ?? 0) === 0)
+              ? row.item.generatedKwh
+              : prev.item.generatedKwh,
           consumedKwh: row.item.consumedKwh ?? prev.item.consumedKwh,
           exportedKwh: row.item.exportedKwh ?? prev.item.exportedKwh,
           importedKwh: row.item.importedKwh ?? prev.item.importedKwh,
@@ -380,13 +397,18 @@ async function collectAccount(options: {
     }
 
     const decrypted = decryptCredentialPayload(acc.encrypted_payload);
-    const adapter = createProviderAdapter(
-      { provider: acc.provider as ProviderKind, base_url: acc.base_url },
-      decrypted,
-      fetchImpl
-    );
+    let cachedSession: Record<string, unknown> | null = null;
+    if (acc.encrypted_session) {
+      try {
+        cachedSession = decryptCredentialPayload(acc.encrypted_session);
+      } catch {
+        cachedSession = null;
+      }
+    }
+    let updatedSession: Record<string, unknown> | null | undefined = undefined;
+    const telemetryWarnings: string[] = [];
 
-    const [plantsRes, metaRes] = await Promise.all([
+    const [plantsRes, metaRes, preloadedHuaweiDevsRes] = await Promise.all([
       db.query<PlantDbRow>(
         `SELECT id, tenant_id, provider_account_id, provider_plant_id, name, kind, has_battery, city, timezone
          FROM monitor.plants
@@ -411,6 +433,21 @@ async function collectAccount(options: {
             WHERE provider_account_id = $1 AND endpoint = 'fetchDailyEnergy' AND ok = true) AS last_daily_ok_at`,
         [acc.id]
       ),
+      acc.provider === "huawei"
+        ? db.query<{
+            provider_device_id: string;
+            provider_plant_id: string;
+            dev_type_id: number | null;
+            model: string | null;
+            serial: string | null;
+          }>(
+            `SELECT d.provider_device_id, p.provider_plant_id, d.dev_type_id, d.model, d.serial
+             FROM monitor.devices d
+             JOIN monitor.plants p ON p.id = d.plant_id
+             WHERE p.provider_account_id = $1 AND p.active = true AND d.dev_type_id IS NOT NULL`,
+            [acc.id]
+          )
+        : Promise.resolve({ rows: [] }),
     ]);
 
     if (plantsRes.rows.length === 0) {
@@ -430,14 +467,14 @@ async function collectAccount(options: {
       };
     }
 
-    // Respect per-provider minimum polling cadence during continuous background runs
+    // Respect per-provider minimum polling cadence while tolerating cron jitter (3.8 min for 5-min crons)
     if (!force && acc.last_ok_at) {
       const elapsedMin =
         (now.getTime() - new Date(acc.last_ok_at).getTime()) / 60_000;
       const minCadenceMin =
         acc.provider === "foxess"
-          ? Math.max(5, plantsRes.rows.length * 2)
-          : 5;
+          ? Math.max(4.2, plantsRes.rows.length * 2)
+          : 3.8;
       if (elapsedMin < minCadenceMin) {
         return {
           timing: {
@@ -455,6 +492,34 @@ async function collectAccount(options: {
         };
       }
     }
+
+    const preloadedHuaweiDevices: HuaweiDeviceRaw[] =
+      preloadedHuaweiDevsRes.rows
+        .filter((d) => d.dev_type_id !== null)
+        .map((d) => ({
+          id: d.provider_device_id,
+          stationCode: d.provider_plant_id,
+          devTypeId: d.dev_type_id!,
+          model: d.model,
+          esnCode: d.serial,
+        }));
+
+    const adapter = createProviderAdapter(
+      { provider: acc.provider as ProviderKind, base_url: acc.base_url },
+      decrypted,
+      fetchImpl,
+      {
+        huaweiDevices:
+          preloadedHuaweiDevices.length > 0 ? preloadedHuaweiDevices : undefined,
+        sessionCache: cachedSession,
+        onSessionUpdate: (s) => {
+          updatedSession = s;
+        },
+        onTelemetryWarning: (msg) => {
+          telemetryWarnings.push(msg);
+        },
+      }
+    );
 
     const plantRefs: PlantRef[] = plantsRes.rows.map((p) => ({
       providerPlantId: p.provider_plant_id,
@@ -507,18 +572,24 @@ async function collectAccount(options: {
           kind: "inverter" | "battery" | "meter" | "other";
           model: string | null;
           serial: string | null;
+          devTypeId?: number | null;
         }> = [];
         const hybridPlantIds = new Set<string>();
 
         for (const d of devices) {
           const plantRow = plantByProviderId.get(d.providerPlantId);
           if (!plantRow) continue;
+          const devTypeId =
+            "devTypeId" in d && typeof (d as { devTypeId?: unknown }).devTypeId === "number"
+              ? (d as { devTypeId: number }).devTypeId
+              : null;
           mappedDevices.push({
             plantId: plantRow.id,
             providerDeviceId: d.providerDeviceId,
             kind: d.kind,
             model: d.model,
             serial: d.serial,
+            devTypeId,
           });
           if (d.kind === "battery") {
             hybridPlantIds.add(plantRow.id);
@@ -566,11 +637,14 @@ async function collectAccount(options: {
       item: NormalizedDailyEnergy;
     }> = [];
 
-    if (acc.provider === "huawei") {
+    if (acc.provider === "huawei" || acc.provider === "intelbras") {
       for (const r of readings) {
         const plantRow = plantByProviderId.get(r.providerPlantId);
         if (!plantRow) continue;
-        const dayPowerKwh = extractHuaweiDayPowerKwh(r.raw);
+        const dayPowerKwh =
+          acc.provider === "huawei"
+            ? extractHuaweiDayPowerKwh(r.raw)
+            : extractIntelbrasEnergyTodayFromRaw(r.raw);
         if (dayPowerKwh !== null) {
           dailyRowsToUpsert.push({
             plantId: plantRow.id,
@@ -591,12 +665,19 @@ async function collectAccount(options: {
     const lastDailyOkMs = meta?.last_daily_ok_at
       ? new Date(meta.last_daily_ok_at).getTime()
       : 0;
-    const shouldFetchHuaweiDaily =
+    const dailyAgeMs = lastDailyOkMs === 0 ? Infinity : now.getTime() - lastDailyOkMs;
+    const brtHourNow = getHourInTimezone(now, "America/Sao_Paulo");
+    const isDaytime = brtHourNow >= 5 && brtHourNow <= 21;
+
+    const shouldFetchDailyApi =
       force ||
       lastDailyOkMs === 0 ||
-      now.getTime() - lastDailyOkMs > HUAWEI_DAILY_INTERVAL_MS;
+      (acc.provider === "huawei" && dailyAgeMs > HUAWEI_DAILY_INTERVAL_MS) ||
+      (acc.provider === "fronius" && isDaytime && dailyAgeMs > FRONIUS_DAILY_INTERVAL_MS) ||
+      (acc.provider === "foxess" && isDaytime && dailyAgeMs > FOXESS_DAILY_INTERVAL_MS) ||
+      (acc.provider === "intelbras" && isDaytime && dailyAgeMs > FRONIUS_DAILY_INTERVAL_MS);
 
-    if (acc.provider !== "huawei" || shouldFetchHuaweiDaily) {
+    if (shouldFetchDailyApi) {
       try {
         const dailyList = await adapter.fetchDailyEnergy(plantRefs, today);
         for (const d of dailyList) {
@@ -623,9 +704,12 @@ async function collectAccount(options: {
 
     dailyUpserted = await bulkUpsertDailyEnergy(db, dailyRowsToUpsert);
 
-    // 2.5 Fetch (Fronius, Fox ESS) or extract zero-cost (Huawei) per-inverter MPPT/string readings
-    const brtHour = getHourInTimezone(now, "America/Sao_Paulo");
+    // 2.5 Fetch (Fronius) or extract zero-cost (Huawei, Fox ESS) per-inverter MPPT/string readings
+    const brtHour = brtHourNow;
+    const usesZeroCostInverterExtract =
+      acc.provider === "huawei" || acc.provider === "foxess";
     const hasAdapterInverterFetch =
+      !usesZeroCostInverterExtract &&
       "fetchInverterReadings" in adapter &&
       typeof (adapter as { fetchInverterReadings?: unknown })
         .fetchInverterReadings === "function";
@@ -691,7 +775,7 @@ async function collectAccount(options: {
     if (
       invRowsRes.rows.length > 0 &&
       !skipNightlyFroniusInverterFetch &&
-      (hasAdapterInverterFetch || acc.provider === "huawei")
+      (hasAdapterInverterFetch || usesZeroCostInverterExtract)
     ) {
       try {
         const devByKey = new Map(
@@ -720,13 +804,21 @@ async function collectAccount(options: {
                 })),
                 force ? 120 : 25
               )
-            : readings.flatMap((r) =>
-                extractHuaweiInverterReadingsFromRaw(
-                  r.providerPlantId,
-                  r.ts,
-                  r.raw
+            : acc.provider === "foxess"
+              ? readings.flatMap((r) =>
+                  extractFoxEssInverterReadingsFromRaw(
+                    r.providerPlantId,
+                    r.ts,
+                    r.raw
+                  )
                 )
-              );
+              : readings.flatMap((r) =>
+                  extractHuaweiInverterReadingsFromRaw(
+                    r.providerPlantId,
+                    r.ts,
+                    r.raw
+                  )
+                );
 
         const dedupMap = new Map<
           string,
@@ -999,7 +1091,7 @@ async function collectAccount(options: {
     const finishedAtIso = (explicitNow ? now : new Date()).toISOString();
     const durationMs = Date.now() - startedMs;
 
-    await Promise.all([
+    const dbOps: Array<Promise<unknown>> = [
       db.query(
         `UPDATE monitor.provider_accounts
          SET status = 'ok', last_ok_at = $2, last_error = NULL
@@ -1009,9 +1101,43 @@ async function collectAccount(options: {
       db.query(
         `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
          VALUES ($1, 'collect', true, 200, $2)`,
-        [acc.id, `Collected ${readings.length} readings in ${durationMs}ms`]
+        [
+          acc.id,
+          `Collected ${readings.length} readings (${inverterReadingsUpserted} inv) in ${durationMs}ms`,
+        ]
       ),
-    ]);
+    ];
+
+    if (acc.vault_secret_id && updatedSession !== undefined) {
+      const encryptedSession =
+        updatedSession !== null
+          ? encryptCredentialPayload(updatedSession)
+          : null;
+      dbOps.push(
+        db
+          .query(
+            `UPDATE monitor.provider_secrets
+             SET encrypted_session = $2, session_updated_at = now()
+             WHERE id = $1`,
+            [acc.vault_secret_id, encryptedSession]
+          )
+          .catch(() => undefined)
+      );
+    }
+
+    if (telemetryWarnings.length > 0) {
+      dbOps.push(
+        db
+          .query(
+            `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, message)
+             VALUES ($1, 'getDevRealKpi', false, $2)`,
+            [acc.id, telemetryWarnings.slice(0, 3).join(" | ").slice(0, 480)]
+          )
+          .catch(() => undefined)
+      );
+    }
+
+    await Promise.all(dbOps);
 
     return {
       timing: {
@@ -1095,7 +1221,7 @@ export async function runCollector(options: {
 
   const accountsRes = await db.query<AccountDbRow>(
     `SELECT pa.id, pa.tenant_id, pa.provider, pa.label, pa.base_url, pa.vault_secret_id, pa.status,
-            pa.last_ok_at, ps.encrypted_payload
+            pa.last_ok_at, ps.encrypted_payload, ps.encrypted_session, ps.session_updated_at
      FROM monitor.provider_accounts pa
      LEFT JOIN monitor.provider_secrets ps ON ps.id = pa.vault_secret_id
      ORDER BY pa.created_at ASC`

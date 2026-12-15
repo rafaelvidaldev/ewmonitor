@@ -41,6 +41,10 @@ export interface IntelbrasAdapterOptions {
   baseBackoffMs?: number;
   sleep?: SleepFn;
   now?: () => Date;
+  cachedSession?: { jwtToken: string; jwtExpiresAtMs: number } | null;
+  onSessionUpdate?: (
+    session: { jwtToken: string; jwtExpiresAtMs: number } | null
+  ) => void;
 }
 
 export class IntelbrasApiError extends Error {
@@ -77,6 +81,9 @@ export class IntelbrasAdapter implements ProviderAdapter {
   private jwtToken: string | null = null;
   private jwtExpiresAtMs = 0;
   private loginInFlight: Promise<string> | null = null;
+  private readonly onSessionUpdate?: (
+    session: { jwtToken: string; jwtExpiresAtMs: number } | null
+  ) => void;
 
   constructor(options: IntelbrasAdapterOptions) {
     // Normalize base URL to end at `/api` (strips trailing `/v2` if user pasted it)
@@ -93,6 +100,9 @@ export class IntelbrasAdapter implements ProviderAdapter {
     this.baseBackoffMs = options.baseBackoffMs ?? 1500;
     this.sleep = options.sleep;
     this.now = options.now ?? (() => new Date());
+    this.jwtToken = options.cachedSession?.jwtToken ?? null;
+    this.jwtExpiresAtMs = options.cachedSession?.jwtExpiresAtMs ?? 0;
+    this.onSessionUpdate = options.onSessionUpdate;
     this.queue = new PerEndpointQueue({
       minIntervalMs: options.minIntervalMs ?? 250,
       sleep: options.sleep,
@@ -211,6 +221,10 @@ export class IntelbrasAdapter implements ProviderAdapter {
           typeof exp === "number"
             ? exp * 1000
             : this.now().getTime() + 15 * 60_000;
+        this.onSessionUpdate?.({
+          jwtToken: this.jwtToken,
+          jwtExpiresAtMs: this.jwtExpiresAtMs,
+        });
         return jwt;
       })
       .finally(() => {

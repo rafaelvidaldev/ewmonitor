@@ -195,13 +195,55 @@ export function mapIntelbrasReading(
     detail && typeof detail === "object"
       ? (detail as Record<string, unknown>)
       : {};
+  const metrics =
+    d.metrics && typeof d.metrics === "object"
+      ? (d.metrics as Record<string, unknown>)
+      : null;
   const latestPac = extractLatestRecordValue(pacRecords);
+  const lastRecTs =
+    typeof d.last_record === "string" ? new Date(d.last_record) : null;
+  const validLastRecTs =
+    lastRecTs && !Number.isNaN(lastRecTs.getTime()) ? lastRecTs : null;
+  const metricsPac =
+    toFiniteNumber(metrics?.currentPower) ?? toFiniteNumber(metrics?.power);
 
-  const rawPac =
-    latestPac.value ??
-    toFiniteNumber(d.pac) ??
-    toFiniteNumber(d.power) ??
-    toFiniteNumber(d.current_power);
+  const preferMetricsOverRecords =
+    metricsPac !== null &&
+    (latestPac.value === null ||
+      (latestPac.value === 0 && metricsPac > 0) ||
+      (validLastRecTs !== null &&
+        latestPac.ts !== null &&
+        validLastRecTs.getTime() > latestPac.ts.getTime() + 120_000));
+
+  const rawPac = preferMetricsOverRecords
+    ? metricsPac
+    : latestPac.value ??
+      metricsPac ??
+      toFiniteNumber(d.pac) ??
+      toFiniteNumber(d.power) ??
+      toFiniteNumber(d.current_power);
+
+  const ts = preferMetricsOverRecords
+    ? validLastRecTs ?? now
+    : latestPac.ts ?? validLastRecTs ?? now;
+
+  const isOffgrid = Boolean(d.offgrid);
+  const batterySoc =
+    isOffgrid || (toFiniteNumber(metrics?.batterySOC) ?? 0) > 0
+      ? toFiniteNumber(metrics?.batterySOC)
+      : null;
+  const loadW =
+    isOffgrid || (toFiniteNumber(metrics?.load) ?? 0) > 0
+      ? toFiniteNumber(metrics?.load)
+      : null;
+  const gridW =
+    isOffgrid || (toFiniteNumber(metrics?.grid) ?? 0) !== 0
+      ? toFiniteNumber(metrics?.grid)
+      : null;
+  const batteryW =
+    isOffgrid || (toFiniteNumber(metrics?.battery) ?? 0) !== 0
+      ? toFiniteNumber(metrics?.battery)
+      : null;
 
   const statusStr = String(d.status ?? "").toLowerCase();
   const isOnline = typeof d.online === "boolean" ? d.online : null;
@@ -234,20 +276,14 @@ export function mapIntelbrasReading(
     gridStatus = "on";
   }
 
-  const lastRecTs =
-    typeof d.last_record === "string" ? new Date(d.last_record) : null;
-  const ts =
-    latestPac.ts ??
-    (lastRecTs && !Number.isNaN(lastRecTs.getTime()) ? lastRecTs : now);
-
   return {
     providerPlantId,
     ts,
     pvW: rawPac !== null ? Math.round(rawPac) : null,
-    loadW: null,
-    gridW: null,
-    batteryW: null,
-    batterySoc: null,
+    loadW,
+    gridW,
+    batteryW,
+    batterySoc,
     gridVoltageV: null,
     gridStatus,
     workMode,
@@ -255,13 +291,34 @@ export function mapIntelbrasReading(
   };
 }
 
+export function extractIntelbrasEnergyTodayFromRaw(raw: unknown): number | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as {
+    detail?: {
+      energy_today?: unknown;
+      metrics?: { energyToday?: unknown };
+    };
+  };
+  const val =
+    toFiniteNumber(rec.detail?.metrics?.energyToday) ??
+    toFiniteNumber(rec.detail?.energy_today);
+  return val !== null ? Number(val.toFixed(3)) : null;
+}
+
 export function mapIntelbrasDailyEnergy(
   providerPlantId: string,
   day: string,
-  energyRecords: unknown
+  energyRecords: unknown,
+  detail?: unknown
 ): NormalizedDailyEnergy {
   const latest = extractLatestRecordValue(energyRecords);
-  const kwh = latest.aggregateTotal ?? latest.value;
+  const d =
+    detail && typeof detail === "object"
+      ? (detail as { energy_today?: unknown; metrics?: { energyToday?: unknown } })
+      : null;
+  const fallbackKwh =
+    toFiniteNumber(d?.metrics?.energyToday) ?? toFiniteNumber(d?.energy_today);
+  const kwh = latest.aggregateTotal ?? latest.value ?? fallbackKwh;
   return {
     providerPlantId,
     day,

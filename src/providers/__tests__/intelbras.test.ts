@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { IntelbrasAdapter } from "../intelbras.js";
+import {
+  extractIntelbrasEnergyTodayFromRaw,
+  mapIntelbrasReading,
+} from "../intelbras.map.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -149,5 +153,33 @@ describe("IntelbrasAdapter (Solar Plus API v2 + Business Account)", () => {
       day: "2026-12-14",
       generatedKwh: 31.4,
     });
+  });
+
+  it("extracts metrics.currentPower and metrics.energyToday when /records returns empty rows", () => {
+    const reading = mapIntelbrasReading(
+      "30199",
+      {
+        id: 30199,
+        online: true,
+        offgrid: false,
+        last_record: "2026-12-15T14:22:52-03:00",
+        metrics: {
+          currentPower: 1284,
+          energyToday: 10.45,
+          batterySOC: 0,
+          load: 0,
+          grid: 0,
+          battery: 0,
+        },
+      },
+      { data: { rows: [], total: 0 }, status: 200 },
+      new Date("2026-12-15T17:23:00Z")
+    );
+
+    expect(reading.pvW).toBe(1284);
+    expect(reading.gridStatus).toBe("on");
+    expect(reading.workMode).toBe("normal");
+    expect(reading.batterySoc).toBeNull();
+    expect(extractIntelbrasEnergyTodayFromRaw(reading.raw)).toBe(10.45);
   });
 });

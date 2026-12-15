@@ -45,6 +45,12 @@ export interface HuaweiAdapterOptions {
   baseBackoffMs?: number;
   sleep?: SleepFn;
   now?: () => Date;
+  /** Preloaded device catalog from Postgres so fetchReadings skips rate-limited getDevList calls */
+  cachedDevices?: HuaweiDeviceRaw[];
+  /** Previously persisted xsrf-token to avoid re-logging in on every 5-min run */
+  cachedSession?: { xsrfToken: string } | null;
+  onSessionUpdate?: (session: { xsrfToken: string } | null) => void;
+  onTelemetryWarning?: (message: string) => void;
 }
 
 export class HuaweiApiError extends Error {
@@ -96,6 +102,8 @@ export class HuaweiAdapter implements ProviderAdapter {
   private xsrfToken: string | null = null;
   private loginInFlight: Promise<string> | null = null;
   private cachedDevices: HuaweiDeviceRaw[] | null = null;
+  private readonly onSessionUpdate?: (session: { xsrfToken: string } | null) => void;
+  private readonly onTelemetryWarning?: (message: string) => void;
 
   constructor(options: HuaweiAdapterOptions) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl);
@@ -105,6 +113,13 @@ export class HuaweiAdapter implements ProviderAdapter {
     this.baseBackoffMs = options.baseBackoffMs ?? 2000;
     this.sleep = options.sleep;
     this.now = options.now ?? (() => new Date());
+    this.xsrfToken = options.cachedSession?.xsrfToken ?? null;
+    this.cachedDevices =
+      options.cachedDevices && options.cachedDevices.length > 0
+        ? options.cachedDevices
+        : null;
+    this.onSessionUpdate = options.onSessionUpdate;
+    this.onTelemetryWarning = options.onTelemetryWarning;
     this.queue = new PerEndpointQueue({
       minIntervalMs: options.minIntervalMs ?? 1500,
       sleep: options.sleep,
@@ -157,6 +172,7 @@ export class HuaweiAdapter implements ProviderAdapter {
         }
 
         this.xsrfToken = token;
+        this.onSessionUpdate?.({ xsrfToken: token });
         return token;
       })
       .finally(() => {
@@ -318,7 +334,7 @@ export class HuaweiAdapter implements ProviderAdapter {
 
       try {
         let devices = this.cachedDevices;
-        if (devices === null) {
+        if (devices === null || devices.length === 0) {
           devices = await this.postEndpoint<HuaweiDeviceRaw[]>(
             "getDevList",
             { stationCodes }
@@ -341,21 +357,33 @@ export class HuaweiAdapter implements ProviderAdapter {
 
         for (const [devTypeId, allIds] of idsByType.entries()) {
           for (const idBatch of chunkArray(allIds, HUAWEI_MAX_STATIONS_PER_CALL)) {
-            const devKpis = await this.postEndpoint<HuaweiDeviceRealKpiItem[]>(
-              "getDevRealKpi",
-              { devIds: idBatch.join(","), devTypeId }
-            );
-            for (const kpi of devKpis ?? []) {
-              const meta = devMetaById.get(String(kpi.devId));
-              if (!meta) continue;
-              const arr = devKpisByStation.get(meta.stationCode) ?? [];
-              arr.push({ devTypeId, kpi });
-              devKpisByStation.set(meta.stationCode, arr);
+            try {
+              const devKpis = await this.postEndpoint<HuaweiDeviceRealKpiItem[]>(
+                "getDevRealKpi",
+                { devIds: idBatch.join(","), devTypeId }
+              );
+              for (const kpi of devKpis ?? []) {
+                const meta = devMetaById.get(String(kpi.devId));
+                if (!meta) continue;
+                const arr = devKpisByStation.get(meta.stationCode) ?? [];
+                arr.push({ devTypeId, kpi });
+                devKpisByStation.set(meta.stationCode, arr);
+              }
+            } catch (kpiErr) {
+              this.onTelemetryWarning?.(
+                `getDevRealKpi(devTypeId=${devTypeId}): ${
+                  kpiErr instanceof Error ? kpiErr.message : String(kpiErr)
+                }`
+              );
             }
           }
         }
-      } catch {
-        // Fallback cleanly to station-level KPIs if device telemetry endpoint is rate-limited
+      } catch (devErr) {
+        this.onTelemetryWarning?.(
+          `fetchReadings devices: ${
+            devErr instanceof Error ? devErr.message : String(devErr)
+          }`
+        );
       }
 
       const ts = this.now();

@@ -3,6 +3,7 @@ import type { ProviderKind } from "../domain/types.js";
 import { FoxEssAdapter } from "../providers/foxess.js";
 import { FroniusAdapter } from "../providers/fronius.js";
 import { HuaweiAdapter } from "../providers/huawei.js";
+import type { HuaweiDeviceRaw } from "../providers/huawei.map.js";
 import { IntelbrasAdapter } from "../providers/intelbras.js";
 
 export interface ProviderAccountRecord {
@@ -15,6 +16,13 @@ export interface ProviderAccountRecord {
   status: "ok" | "erro" | "limite";
 }
 
+export interface AdapterRuntimeCache {
+  huaweiDevices?: HuaweiDeviceRaw[];
+  sessionCache?: Record<string, unknown> | null;
+  onSessionUpdate?: (session: Record<string, unknown> | null) => void;
+  onTelemetryWarning?: (message: string) => void;
+}
+
 export interface AdapterWithTest extends ProviderAdapter {
   testConnection(): Promise<{ ok: true }>;
 }
@@ -22,7 +30,8 @@ export interface AdapterWithTest extends ProviderAdapter {
 export function createProviderAdapter(
   account: Pick<ProviderAccountRecord, "provider" | "base_url">,
   decryptedCreds: Record<string, unknown>,
-  fetchImpl?: FetchLike
+  fetchImpl?: FetchLike,
+  runtimeCache?: AdapterRuntimeCache
 ): AdapterWithTest {
   switch (account.provider) {
     case "huawei": {
@@ -34,10 +43,21 @@ export function createProviderAdapter(
       if (!account.base_url) {
         throw new Error("Huawei account requires base_url.");
       }
+      const cachedXsrf =
+        typeof runtimeCache?.sessionCache?.xsrfToken === "string" &&
+        runtimeCache.sessionCache.xsrfToken.length > 0
+          ? { xsrfToken: runtimeCache.sessionCache.xsrfToken }
+          : null;
       return new HuaweiAdapter({
         baseUrl: account.base_url,
         credentials: { userName, systemCode },
         fetch: fetchImpl,
+        cachedDevices: runtimeCache?.huaweiDevices,
+        cachedSession: cachedXsrf,
+        onSessionUpdate: runtimeCache?.onSessionUpdate
+          ? (s) => runtimeCache.onSessionUpdate?.(s)
+          : undefined,
+        onTelemetryWarning: runtimeCache?.onTelemetryWarning,
       });
     }
 
@@ -82,10 +102,22 @@ export function createProviderAdapter(
           "Credenciais Intelbras Solar Plus exigem e-mail e token 'plus'."
         );
       }
+      const cachedJwt =
+        typeof runtimeCache?.sessionCache?.jwtToken === "string" &&
+        typeof runtimeCache?.sessionCache?.jwtExpiresAtMs === "number"
+          ? {
+              jwtToken: runtimeCache.sessionCache.jwtToken,
+              jwtExpiresAtMs: runtimeCache.sessionCache.jwtExpiresAtMs,
+            }
+          : null;
       return new IntelbrasAdapter({
         baseUrl: account.base_url ?? undefined,
         credentials: { email, plus },
         fetch: fetchImpl,
+        cachedSession: cachedJwt,
+        onSessionUpdate: runtimeCache?.onSessionUpdate
+          ? (s) => runtimeCache.onSessionUpdate?.(s)
+          : undefined,
       });
     }
 
