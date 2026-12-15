@@ -467,6 +467,9 @@ export async function handleRequest(
           );
           if (plantRes.rows.length === 0) return null;
 
+          const plantTz = String(plantRes.rows[0].timezone || "America/Sao_Paulo");
+          const isDayRange = range === "day";
+
           const [
             devicesRes,
             mpptCfgRes,
@@ -492,34 +495,59 @@ export async function handleRequest(
                ORDER BY c.device_id, c.mppt_index ASC`,
               [plantId]
             ),
-            client.query(
-              `SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
-               FROM (
-                 SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
-                 FROM monitor.inverter_readings
-                 WHERE plant_id = $1 AND ts >= now() - $2::interval
-                 ORDER BY ts DESC
-                 LIMIT 2500
-               ) sub
-               ORDER BY ts ASC`,
-              [plantId, intervalSql]
-            ),
-            client.query(
-              `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
-               FROM monitor.readings
-               WHERE plant_id = $1 AND ts >= now() - $2::interval
-               ORDER BY ts ASC`,
-              [plantId, intervalSql]
-            ),
-            client.query(
-              `SELECT ts, pv_w
-               FROM monitor.readings
-               WHERE plant_id = $1
-                 AND ts >= now() - interval '48 hours'
-                 AND ts < now() - interval '24 hours'
-               ORDER BY ts ASC`,
-              [plantId]
-            ),
+            isDayRange
+              ? client.query(
+                  `SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
+                   FROM (
+                     SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
+                     FROM monitor.inverter_readings
+                     WHERE plant_id = $1
+                       AND ts >= (date_trunc('day', now() AT TIME ZONE $2) AT TIME ZONE $2)
+                     ORDER BY ts DESC
+                     LIMIT 2500
+                   ) sub
+                   ORDER BY ts ASC`,
+                  [plantId, plantTz]
+                )
+              : client.query(
+                  `SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
+                   FROM (
+                     SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
+                     FROM monitor.inverter_readings
+                     WHERE plant_id = $1 AND ts >= now() - $2::interval
+                     ORDER BY ts DESC
+                     LIMIT 2500
+                   ) sub
+                   ORDER BY ts ASC`,
+                  [plantId, intervalSql]
+                ),
+            isDayRange
+              ? client.query(
+                  `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
+                   FROM monitor.readings
+                   WHERE plant_id = $1
+                     AND ts >= (date_trunc('day', now() AT TIME ZONE $2) AT TIME ZONE $2)
+                   ORDER BY ts ASC`,
+                  [plantId, plantTz]
+                )
+              : client.query(
+                  `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode
+                   FROM monitor.readings
+                   WHERE plant_id = $1 AND ts >= now() - $2::interval
+                   ORDER BY ts ASC`,
+                  [plantId, intervalSql]
+                ),
+            isDayRange
+              ? client.query(
+                  `SELECT ts, pv_w
+                   FROM monitor.readings
+                   WHERE plant_id = $1
+                     AND ts >= (date_trunc('day', now() AT TIME ZONE $2) AT TIME ZONE $2) - interval '1 day'
+                     AND ts < (date_trunc('day', now() AT TIME ZONE $2) AT TIME ZONE $2)
+                   ORDER BY ts ASC`,
+                  [plantId, plantTz]
+                )
+              : Promise.resolve({ rows: [] }),
             client.query(
               `SELECT raw FROM monitor.readings
                WHERE plant_id = $1

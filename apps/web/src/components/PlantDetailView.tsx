@@ -98,6 +98,7 @@ interface InteractiveTimeChartProps {
   }>;
   unit: string;
   maxGapMs?: number;
+  dayMode?: boolean;
 }
 
 function InteractiveTimeChart({
@@ -106,6 +107,7 @@ function InteractiveTimeChart({
   series,
   unit,
   maxGapMs = 35 * 60_000,
+  dayMode = false,
 }: InteractiveTimeChartProps) {
   const [zoom, setZoom] = useState<1 | 2 | 4>(1);
   const [panPct, setPanPct] = useState(0);
@@ -118,17 +120,42 @@ function InteractiveTimeChart({
   );
 
   const { windowStartMs, windowEndMs } = useMemo(() => {
-    const allTs: number[] = [];
-    for (const s of series) {
-      for (const p of s.points) {
-        if (p.value !== null) allTs.push(p.ts.getTime());
+    let minT: number;
+    let maxT: number;
+
+    if (dayMode) {
+      const refDate =
+        validPrimary[validPrimary.length - 1]?.ts ?? new Date();
+      const solarStart = new Date(refDate);
+      solarStart.setHours(5, 30, 0, 0);
+      const solarEnd = new Date(refDate);
+      solarEnd.setHours(19, 30, 0, 0);
+      minT = solarStart.getTime();
+      maxT = solarEnd.getTime();
+
+      for (const s of series) {
+        for (const p of s.points) {
+          if (p.value !== null && p.value > 0.05) {
+            const t = p.ts.getTime();
+            if (t >= minT - 3 * 3600_000 && t < minT) minT = t;
+            if (t <= maxT + 3 * 3600_000 && t > maxT) maxT = t;
+          }
+        }
       }
+    } else {
+      const allTs: number[] = [];
+      for (const s of series) {
+        for (const p of s.points) {
+          if (p.value !== null) allTs.push(p.ts.getTime());
+        }
+      }
+      if (allTs.length < 2) {
+        return { windowStartMs: 0, windowEndMs: 1 };
+      }
+      minT = Math.min(...allTs);
+      maxT = Math.max(...allTs);
     }
-    if (allTs.length < 2) {
-      return { windowStartMs: 0, windowEndMs: 1 };
-    }
-    const minT = Math.min(...allTs);
-    const maxT = Math.max(...allTs);
+
     const fullSpan = Math.max(60_000, maxT - minT);
     if (zoom === 1) {
       return { windowStartMs: minT, windowEndMs: minT + fullSpan };
@@ -137,7 +164,7 @@ function InteractiveTimeChart({
     const maxStart = minT + (fullSpan - winSpan);
     const start = minT + (panPct / 100) * (maxStart - minT);
     return { windowStartMs: start, windowEndMs: start + winSpan };
-  }, [series, zoom, panPct]);
+  }, [series, validPrimary, dayMode, zoom, panPct]);
 
   const slicedSeries = useMemo(
     () =>
@@ -326,24 +353,30 @@ function InteractiveTimeChart({
             )}
 
             {/* X-axis labels */}
-            {[0, 0.5, 1].map((frac, idx) => {
+            {(dayMode ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1]).map((frac, idx, arr) => {
               const labelDate = new Date(windowStartMs + frac * timeSpanMs);
               const x = padL + frac * plotW;
+              const isLast = idx === arr.length - 1;
               return (
                 <text
                   key={idx}
                   x={x}
                   y={height - 6}
-                  textAnchor={idx === 0 ? "start" : idx === 2 ? "end" : "middle"}
+                  textAnchor={idx === 0 ? "start" : isLast ? "end" : "middle"}
                   fill="#64748B"
                   fontSize="10"
                 >
-                  {labelDate.toLocaleString("pt-BR", {
-                    day: "2-digit",
-                    month: "2-digit",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+                  {dayMode
+                    ? labelDate.toLocaleTimeString("pt-BR", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : labelDate.toLocaleString("pt-BR", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
                 </text>
               );
             })}
@@ -670,7 +703,7 @@ export function PlantDetailView({
         <div className="flex items-center gap-1.5 bg-[#0F172A]/90 p-1 rounded-xl border border-white/[0.08]">
           {(
             [
-              ["day", "Dia (24h)"],
+              ["day", "Dia (Hoje)"],
               ["week", "Semana (7d)"],
               ["month", "Mês (30d)"],
             ] as const
@@ -747,9 +780,14 @@ export function PlantDetailView({
       <div className="grid xl:grid-cols-2 gap-6">
         <InteractiveTimeChart
           title="Série Temporal de Potência"
-          subtitle="Passe o mouse para ver valores exatos e use o zoom para inspecionar quedas."
+          subtitle={
+            range === "day"
+              ? "Hoje vs dia anterior (janela solar 05h30–19h30). Passe o mouse para inspecionar."
+              : "Passe o mouse para ver valores exatos e use o zoom para inspecionar quedas."
+          }
           series={plantPowerSeries}
           unit="kW"
+          dayMode={range === "day"}
           maxGapMs={
             range === "month"
               ? 6 * 3600_000
@@ -781,6 +819,7 @@ export function PlantDetailView({
             subtitle="Compare cada entrada MPPT no mesmo horário para identificar sombreamento ou string aberta."
             series={mpptSeries}
             unit="kW"
+            dayMode={range === "day"}
             maxGapMs={
               range === "month"
                 ? 6 * 3600_000
