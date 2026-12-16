@@ -978,7 +978,7 @@ export async function handleRequest(
       // GET /api/health-summary (staff)
       if (method === "GET" && url.pathname === "/api/health-summary") {
         const data = await withUserRls(auth.userId, async (client) => {
-          const [offlinePlants, erroredAccounts, regionalAlerts] =
+          const [offlinePlants, erroredAccounts, regionalAlerts, lastCollection] =
             await Promise.all([
               client.query(
                 `SELECT p.id, p.name, p.city, lr.ts AS last_ts
@@ -1000,11 +1000,15 @@ export async function handleRequest(
                  WHERE type = 'regional_outage' AND status <> 'resolvido'
                  ORDER BY opened_at DESC`
               ),
+              client.query(
+                `SELECT max(last_ok_at) AS last_ok_at FROM monitor.provider_accounts`
+              ),
             ]);
           return {
             offlinePlants: offlinePlants.rows,
             erroredAccounts: erroredAccounts.rows,
             regionalAlerts: regionalAlerts.rows,
+            lastCollectionAt: lastCollection.rows[0]?.last_ok_at ?? null,
           };
         });
         sendJson(res, 200, data, origin);

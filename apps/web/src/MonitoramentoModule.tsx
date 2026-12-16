@@ -97,6 +97,7 @@ interface AlertRow {
 }
 
 interface HealthSummary {
+  lastCollectionAt?: string | null;
   offlinePlants: Array<{
     id: string;
     name: string;
@@ -209,6 +210,11 @@ export function MonitoramentoModule() {
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [customersError, setCustomersError] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthSummary | null>(null);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setClockNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
   const [alertParams, setAlertParams] = useState<AlertParamsShape | null>(
     null
   );
@@ -901,6 +907,29 @@ export function MonitoramentoModule() {
               />
               {autoCollectEnabled ? "Auto 5m" : "Auto off"}
             </button>
+            {(() => {
+              const ts = health?.lastCollectionAt
+                ? new Date(health.lastCollectionAt).getTime()
+                : null;
+              if (ts === null) return null;
+              const ageMin = Math.max(0, Math.round((clockNow - ts) / 60_000));
+              const level = ageMin <= 10 ? "ok" : ageMin <= 20 ? "warn" : "bad";
+              const cls =
+                level === "ok"
+                  ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                  : level === "warn"
+                    ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                    : "bg-red-500/10 border-red-500/30 text-red-300";
+              return (
+                <span
+                  title="Há quanto tempo o coletor gravou dados com sucesso pela última vez. Acima de 20 min indica que a coleta parou."
+                  className={`inline-flex items-center px-3 py-2 rounded-xl border text-xs font-semibold tabular-nums ${cls}`}
+                >
+                  {level === "bad" ? "⚠ Coleta parada há " : "Última coleta há "}
+                  {ageMin < 60 ? `${ageMin} min` : `${Math.floor(ageMin / 60)}h${String(ageMin % 60).padStart(2, "0")}`}
+                </span>
+              );
+            })()}
             <button
               onClick={() => {
                 setTvMode(true);
