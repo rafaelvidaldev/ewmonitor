@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { HuaweiAdapter } from "../huawei.js";
+import { extractHuaweiGridVoltageV, mapHuaweiRealKpiToReading } from "../huawei.map.js";
 
 function jsonResponse(
   body: unknown,
@@ -159,6 +160,47 @@ describe("HuaweiAdapter (protocol, session reuse, relogin & rate-limit)", () => 
     await adapter.listPlants();
     expect(attempts).toBe(3);
     expect(delays).toEqual([100, 200]);
+  });
+});
+
+describe("extractHuaweiGridVoltageV (three-phase vs single-phase)", () => {
+  it("uses phase-to-neutral average on 3-phase 380/220V inverters instead of ab_u (406.9V)", () => {
+    const dmap = {
+      a_u: 236.5,
+      b_u: 235.6,
+      c_u: 232.4,
+      ab_u: 406.9,
+      bc_u: 405.5,
+      ca_u: 407.4,
+    };
+    expect(extractHuaweiGridVoltageV(dmap)).toBe(234.8);
+
+    const reading = mapHuaweiRealKpiToReading(
+      { stationCode: "NE=1", dataItemMap: { real_health_state: 3 } },
+      new Date("2026-12-16T15:00:00Z"),
+      [{ devTypeId: 1, kpi: { devId: 1, dataItemMap: dmap } }]
+    );
+    expect(reading.gridVoltageV).toBe(234.8);
+  });
+
+  it("uses ab_u on single/split-phase 220V inverters where c_u is 0", () => {
+    expect(
+      extractHuaweiGridVoltageV({
+        a_u: 116.6,
+        b_u: 116.2,
+        c_u: 0,
+        ab_u: 235.3,
+      })
+    ).toBe(235.3);
+
+    expect(
+      extractHuaweiGridVoltageV({
+        a_u: 116.1,
+        b_u: 0.2,
+        c_u: 0,
+        ab_u: 233,
+      })
+    ).toBe(233);
   });
 });
 

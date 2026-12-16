@@ -138,6 +138,40 @@ export function mapHuaweiStatus(dataItemMap: Record<string, unknown>): {
   return { gridStatus: "unknown", workMode: "unknown" };
 }
 
+/**
+ * Extracts phase-to-neutral grid voltage (V) from a Huawei inverter `dataItemMap`.
+ *
+ * - Three-phase inverters (all 3 phases a_u/b_u/c_u > 50V): returns the average
+ *   phase-to-neutral voltage (e.g. ~220-235 V on 380/220V grids) instead of the
+ *   line-to-line `ab_u` (~380-407 V).
+ * - Single-phase / split-phase inverters (e.g. SUN2000-L1 where c_u = 0 and
+ *   a_u ≈ 115V while ab_u ≈ 230V): returns `ab_u`, falling back to active phase.
+ */
+export function extractHuaweiGridVoltageV(
+  dmap: Record<string, unknown>
+): number | null {
+  const phaseVolts = [
+    toFiniteNumber(dmap.a_u),
+    toFiniteNumber(dmap.b_u),
+    toFiniteNumber(dmap.c_u),
+  ].filter((v): v is number => v !== null && v > 50);
+
+  if (phaseVolts.length === 3) {
+    const avg = phaseVolts.reduce((a, b) => a + b, 0) / phaseVolts.length;
+    return Number(avg.toFixed(1));
+  }
+
+  const abU = toFiniteNumber(dmap.ab_u);
+  if (abU !== null && abU > 0) return Number(abU.toFixed(1));
+
+  if (phaseVolts.length > 0) {
+    const avg = phaseVolts.reduce((a, b) => a + b, 0) / phaseVolts.length;
+    return Number(avg.toFixed(1));
+  }
+
+  return toFiniteNumber(dmap.a_u);
+}
+
 export function mapHuaweiRealKpiToReading(
   item: HuaweiStationRealKpiItem,
   now: Date = new Date(),
@@ -168,7 +202,7 @@ export function mapHuaweiRealKpiToReading(
         hasPv = true;
       }
       if (gridVoltageV === null) {
-        gridVoltageV = toFiniteNumber(dmap.ab_u) ?? toFiniteNumber(dmap.a_u);
+        gridVoltageV = extractHuaweiGridVoltageV(dmap);
       }
     } else if (devTypeId === 39) {
       const soc = toFiniteNumber(dmap.battery_soc);
@@ -281,19 +315,7 @@ export function extractHuaweiInverterReadingsFromRaw(
     const mpptKw = toFiniteNumber(dmap.mppt_power);
     const tempC = toFiniteNumber(dmap.temperature);
     const effPct = toFiniteNumber(dmap.efficiency);
-    const phaseVolts = [
-      toFiniteNumber(dmap.a_u),
-      toFiniteNumber(dmap.b_u),
-      toFiniteNumber(dmap.c_u),
-    ].filter((v): v is number => v !== null && v > 0);
-    const gridVoltageV =
-      phaseVolts.length > 0
-        ? Number(
-            (
-              phaseVolts.reduce((a, b) => a + b, 0) / phaseVolts.length
-            ).toFixed(1)
-          )
-        : null;
+    const gridVoltageV = extractHuaweiGridVoltageV(dmap);
 
     out.push({
       providerPlantId,
