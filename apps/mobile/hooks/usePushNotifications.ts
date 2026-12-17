@@ -42,7 +42,12 @@ export function usePushNotifications(enabled: boolean) {
         }
         if (finalStatus !== "granted" || cancelled) return;
 
-        const tokenRes = await Notifications.getExpoPushTokenAsync();
+        const projectId =
+          Constants.expoConfig?.extra?.eas?.projectId ??
+          Constants.easConfig?.projectId;
+        const tokenRes = await Notifications.getExpoPushTokenAsync(
+          projectId ? { projectId } : undefined
+        );
         if (cancelled || !tokenRes.data) return;
 
         await mobileFetch("/api/push-tokens", {

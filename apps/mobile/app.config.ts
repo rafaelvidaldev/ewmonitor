@@ -25,6 +25,9 @@ const config: ExpoConfig = {
   },
   plugins: ["expo-router", "expo-notifications", "expo-secure-store", "expo-font"],
   extra: {
+    eas: {
+      projectId: "f2179906-300f-45d2-a59c-076b47dc2984",
+    },
     apiUrl:
       process.env.EXPO_PUBLIC_API_URL ?? "https://ewmonitor-nu.vercel.app",
     brand: {
