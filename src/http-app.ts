@@ -22,12 +22,29 @@ import {
 
 // Distributed + in-process lock lives in ./services/collect-lock.ts
 
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://ewmonitor-nu.vercel.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:8081",
+];
+
+function isAllowedOrigin(origin: string): boolean {
+  const extra = (process.env.CORS_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [...DEFAULT_ALLOWED_ORIGINS, ...extra].includes(origin);
+}
+
 function setCorsHeaders(res: http.ServerResponse, origin?: string): void {
-  res.setHeader("access-control-allow-origin", origin ?? "*");
-  if (origin) {
+  // Only reflect explicitly allowed origins (never an arbitrary Origin with credentials).
+  // Requests without Origin (mobile app, server-to-server cron) are unaffected by CORS.
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader("access-control-allow-origin", origin);
     res.setHeader("access-control-allow-credentials", "true");
-    res.setHeader("vary", "Origin");
   }
+  res.setHeader("vary", "Origin");
   res.setHeader(
     "access-control-allow-methods",
     "GET, POST, PUT, PATCH, DELETE, OPTIONS"
