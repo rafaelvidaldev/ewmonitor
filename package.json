@@ -5,16 +5,24 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
-    "build:web": "npm --prefix apps/web install && npm --prefix apps/web run build",
+    "build:web": "npm --prefix apps/web ci && npm --prefix apps/web run build",
     "start": "node dist/src/http-app.js",
     "dev": "tsx src/http-app.ts",
-    "db:migrate": "tsx db/migrate.ts",
-    "db:test:rls": "tsx db/run-rls-test.ts",
+    "db:migrate": "node scripts/run-isolated-tests.mjs migrate",
+    "db:test:rls": "node scripts/run-isolated-tests.mjs rls",
     "job:collect": "tsx src/jobs/run-collect.ts",
     "job:daemon": "tsx src/jobs/continuous-collector.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "tsx src/verify-e2e.ts"
+    "test:e2e": "node scripts/run-isolated-tests.mjs e2e",
+    "check": "npm run check:backend && npm run check:web && npm run check:mobile && npm run check:db:unit",
+    "check:backend": "npm run build && npm test -- src",
+    "check:web": "npm test -- apps/web --passWithNoTests && npm --prefix apps/web run build",
+    "check:mobile": "npm test -- apps/mobile && npm --prefix apps/mobile run typecheck && npm run check:mobile:bundle",
+    "check:mobile:bundle": "node scripts/build-mobile-3d-bundle.mjs --check",
+    "build:mobile:bundle": "node scripts/build-mobile-3d-bundle.mjs",
+    "check:db:unit": "node --test db/tests/*.test.cjs scripts/tests/*.test.mjs",
+    "check:db:isolated": "node scripts/run-isolated-tests.mjs postgres"
   },
   "dependencies": {
     "@neon/auth": "^0.8.2",
@@ -31,6 +39,7 @@
     "@types/suncalc": "^1.9.2",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "esbuild": "0.28.2"
   }
 }

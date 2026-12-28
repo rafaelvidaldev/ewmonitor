@@ -5,6 +5,7 @@ export default defineConfig({
     environment: "node",
     include: [
       "src/**/*.test.ts",
+      "apps/web/**/*.test.ts",
       "apps/mobile/lib/clareza3d/**/*.test.ts",
     ],
   },
