@@ -1,0 +1,25 @@
+name: Verify production publication
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: read
+concurrency:
+  group: ewmonitor-publication
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: node --test scripts/verify-deployment.test.mjs
+      - name: Confirm production runs this commit (read only)
+        run: node scripts/verify-deployment.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
