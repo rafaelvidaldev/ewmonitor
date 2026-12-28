@@ -22,6 +22,21 @@ describe("rate-limiter & HTTP resilience", () => {
     ).rejects.toThrow(/timeout after 25ms/i);
   });
 
+  it("times out a response whose body never finishes", async () => {
+    const mockFetch = vi.fn(async () => new Response(new ReadableStream({ start() {} })));
+    await expect(fetchWithTimeout(mockFetch, "https://example.com/stalled-body", undefined, 25))
+      .rejects.toThrow(/timeout after 25ms/i);
+  });
+
+  it("preserves buffered status, headers and JSON", async () => {
+    const response = await fetchWithTimeout(async () => new Response('{"ok":true}', {
+      status: 201, headers: {"x-test":"yes"}
+    }), "https://example.com/ok");
+    expect(response.status).toBe(201);
+    expect(response.headers.get("x-test")).toBe("yes");
+    await expect(response.json()).resolves.toEqual({ok:true});
+  });
+
   it("retries transient network and 502/503 errors with exponential backoff and stops after maxRetries", async () => {
     const delays: number[] = [];
     let attempts = 0;

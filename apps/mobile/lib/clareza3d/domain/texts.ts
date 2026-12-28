@@ -20,6 +20,7 @@ export function propertyShortLabel(property: PropertyKind): string {
 }
 
 export function formatHourHHMM(date: Date): string {
+  if (!Number.isFinite(date.getTime()) || date.getTime() <= 0) return "sem leitura";
   const formatter = new Intl.DateTimeFormat("pt-BR", {
     timeZone: "America/Sao_Paulo",
     hour: "2-digit",
@@ -173,12 +174,9 @@ export function buildScenarioCopy(
       return {
         scenario,
         tone: "warn",
-        title: "Sem comunicação",
-        subtitle: `Último dado recebido às ${hora}.`,
-        nowSentence: `Não recebemos dados há ${formatSilenceDuration(
-          s.lastUpdate,
-          options.now
-        )}. Quase sempre é o Wi-Fi do inversor. Toque para ver como resolver.`,
+        title: s.lastUpdate.getTime() <= 0 ? "Sem dados" : "Dados desatualizados",
+        subtitle: s.lastUpdate.getTime() <= 0 ? "Aguardando a primeira leitura válida." : `Último dado recebido há ${formatSilenceDuration(s.lastUpdate, options.now)} (às ${hora}).`,
+        nowSentence: "Não há dados atuais para afirmar o estado da usina. A coleta depende da comunicação, do fabricante e do serviço de monitoramento.",
       };
 
     case "falha":

@@ -279,12 +279,14 @@ export class FroniusAdapter implements ProviderAdapter {
     return batches.flat();
   }
 
-  async fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]> {
+  async fetchReadings(plants: PlantRef[], onReading?: (reading: NormalizedReading) => void): Promise<NormalizedReading[]> {
     return collectWithIsolation(plants, 12, async (p) => {
       const flow = await this.getPath<FroniusFlowDataResponse>(
         `/pvsystems/${encodeURIComponent(p.providerPlantId)}/flowdata`
       );
-      return mapFroniusFlowToReading(p.providerPlantId, flow, this.now());
+      const reading = mapFroniusFlowToReading(p.providerPlantId, flow, this.now());
+      onReading?.(reading);
+      return reading;
     });
   }
 

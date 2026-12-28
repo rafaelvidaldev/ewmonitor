@@ -71,4 +71,21 @@ jobs:
           FORCE_COLOR: "0"
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
-          npx tsx -e "import { Pool } from 'pg'; const pool = new Pool({ connectionString: process.env.DATABASE_URL }); const r = await pool.query(\"SELECT monitor.purge_old_readings(interval '90 days') AS deleted\"); console.log('Purged:', r.rows[0]); await pool.end();"
+          node --input-type=commonjs <<'NODE'
+          const { Pool } = require('pg');
+
+          async function main() {
+            const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+            try {
+              const r = await pool.query("SELECT monitor.purge_old_readings(interval '90 days') AS deleted");
+              console.log('Purged:', r.rows[0]);
+            } finally {
+              await pool.end();
+            }
+          }
+
+          main().catch((error) => {
+            console.error('Falha no expurgo:', error.message);
+            process.exitCode = 1;
+          });
+          NODE

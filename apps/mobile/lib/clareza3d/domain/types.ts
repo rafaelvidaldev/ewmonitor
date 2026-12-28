@@ -51,6 +51,7 @@ export interface PlantSnapshot {
   inverterFault: { code: string; text: string } | null;
   exportLimited: boolean;
   lastUpdate: Date;
+  communicationOffline?: boolean;
   lat: number;
   lon: number;
   modules?: Array<{ index: number; watts: number }>;

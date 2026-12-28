@@ -121,7 +121,8 @@ export function adaptApiPlantToSnapshot(
         }
       : null;
 
-  const lastUpdate = raw.last_ts ? new Date(raw.last_ts) : new Date(0);
+  const parsedUpdate = raw.last_ts ? new Date(raw.last_ts) : new Date(0);
+  const lastUpdate = Number.isFinite(parsedUpdate.getTime()) ? parsedUpdate : new Date(0);
   const kwp = toNum(raw.kwp) ?? 7.2;
 
   const resolvedProperty: PropertyKind =
@@ -166,6 +167,7 @@ export function adaptApiPlantToSnapshot(
     inverterFault,
     exportLimited: false,
     lastUpdate,
+    communicationOffline: raw.work_mode === "offline",
     lat: toNum(raw.lat) ?? DEFAULT_VIDEIRA_LAT,
     lon: toNum(raw.lon ?? raw.lng) ?? DEFAULT_VIDEIRA_LON,
   };

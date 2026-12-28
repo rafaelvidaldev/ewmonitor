@@ -13,7 +13,7 @@ export type FetchLike = (
 export interface ProviderAdapter {
   readonly provider: ProviderKind;
   listPlants(): Promise<PlantRef[]>;
-  fetchReadings(plants: PlantRef[]): Promise<NormalizedReading[]>;
+  fetchReadings(plants: PlantRef[], onReading?: (reading: NormalizedReading) => void): Promise<NormalizedReading[]>;
   fetchDailyEnergy(
     plants: PlantRef[],
     day: string

@@ -34,10 +34,14 @@ import {
   type ProviderAccountRecord,
 } from "./provider-factory.js";
 import { decryptCredentialPayload, encryptCredentialPayload } from "./secrets.js";
+import { runWithConcurrency } from "../providers/rate-limiter.js";
+import { inspectReadingCoverage, minimumCadenceMs, shouldCollectAccount } from "./collection-policy.js";
 
 const DEVICE_SYNC_INTERVAL_MS = 6 * 60 * 60_000;
 const HUAWEI_DAILY_INTERVAL_MS = 30 * 60_000;
 const FRONIUS_DAILY_INTERVAL_MS = 15 * 60_000;
+const FRONIUS_INVERTER_INTERVAL_MS = 15 * 60_000;
+const PROGRESSIVE_BATCH_SIZE = 12;
 const FOXESS_DAILY_INTERVAL_MS = 30 * 60_000;
 const UNNEST_CHUNK_SIZE = 300;
 
@@ -419,6 +423,8 @@ async function collectAccount(options: {
         device_count: number;
         last_device_sync_at: Date | null;
         last_daily_ok_at: Date | null;
+        last_collect_at: Date | null;
+        last_inverter_attempt_at: Date | null;
       }>(
         `SELECT
            (SELECT count(*)::int
@@ -430,7 +436,12 @@ async function collectAccount(options: {
             WHERE provider_account_id = $1 AND endpoint = 'listDevices' AND ok = true) AS last_device_sync_at,
            (SELECT max(ts)
             FROM monitor.integration_logs
-            WHERE provider_account_id = $1 AND endpoint = 'fetchDailyEnergy' AND ok = true) AS last_daily_ok_at`,
+            WHERE provider_account_id = $1 AND endpoint = 'fetchDailyEnergy' AND ok = true) AS last_daily_ok_at,
+           (SELECT max(ts)
+            FROM monitor.integration_logs
+            WHERE provider_account_id = $1 AND endpoint = 'collect') AS last_collect_at,
+           (SELECT max(ts) FROM monitor.integration_logs
+            WHERE provider_account_id = $1 AND endpoint = 'fetchInverterReadings') AS last_inverter_attempt_at`,
         [acc.id]
       ),
       acc.provider === "huawei"
@@ -467,30 +478,20 @@ async function collectAccount(options: {
       };
     }
 
-    // Respect per-provider minimum polling cadence while tolerating cron jitter (3.8 min for 5-min crons)
-    if (!force && acc.last_ok_at) {
-      const elapsedMin =
-        (now.getTime() - new Date(acc.last_ok_at).getTime()) / 60_000;
-      const minCadenceMin =
-        acc.provider === "foxess"
-          ? Math.max(4.2, plantsRes.rows.length * 2)
-          : 3.8;
-      if (elapsedMin < minCadenceMin) {
-        return {
-          timing: {
-            accountId: acc.id,
-            provider: acc.provider,
-            durationMs: Date.now() - startedMs,
-            readings: 0,
-            status: "skipped",
-          },
-          readingsUpserted: 0,
-          inverterReadingsUpserted: 0,
-          dailyUpserted: 0,
-          alertsOpened: 0,
-          alertsResolved: 0,
-        };
-      }
+    // Respect API budgets after both success and failed attempts.
+    if (!shouldCollectAccount({
+      provider: acc.provider as ProviderKind,
+      plantCount: plantsRes.rows.length,
+      now,
+      lastAttempt: metaRes.rows[0]?.last_collect_at ?? null,
+      lastOk: acc.last_ok_at,
+      status: acc.status,
+      force,
+    })) {
+      return {
+        timing: { accountId: acc.id, provider: acc.provider, durationMs: Date.now() - startedMs, readings: 0, status: "skipped" },
+        readingsUpserted: 0, inverterReadingsUpserted: 0, dailyUpserted: 0, alertsOpened: 0, alertsResolved: 0,
+      };
     }
 
     const preloadedHuaweiDevices: HuaweiDeviceRaw[] =
@@ -618,7 +619,44 @@ async function collectAccount(options: {
     }
 
     // 1. Fetch and bulk-upsert real-time readings
-    const readings = await adapter.fetchReadings(plantRefs);
+    const plantProviderIds = plantRefs.map((p) => p.providerPlantId);
+    const maxReadingAgeMs = Math.max(30 * 60_000, 2 * minimumCadenceMs(acc.provider as ProviderKind, plantRefs.length));
+    // Publish Fronius readings in batches, while other requests are still in progress.
+    // A failed batch is retried by the final bulk upsert; never discard the reading.
+    const progressivelySaved = new Set<string>();
+    let pendingWrites = Promise.resolve();
+    let buffer: Array<{ plantId: string; reading: NormalizedReading }> = [];
+    const flushProgressive = () => {
+      if (!buffer.length) return;
+      const batch = buffer;
+      buffer = [];
+      pendingWrites = pendingWrites.then(async () => {
+        try {
+          readingsUpserted += await bulkUpsertReadings(db, batch);
+          for (const row of batch) progressivelySaved.add(`${row.plantId}::${row.reading.ts.toISOString()}`);
+        } catch (err) {
+          console.warn("[collector] progressive write deferred to final bulk upsert", err instanceof Error ? err.message : String(err));
+        }
+      });
+    };
+    let rawReadings: NormalizedReading[];
+    try {
+      rawReadings = await adapter.fetchReadings(plantRefs, acc.provider === "fronius" ? (r) => {
+        const p = plantByProviderId.get(r.providerPlantId);
+        if (!p || !inspectReadingCoverage([r], [r.providerPlantId], explicitNow ? now : new Date(), maxReadingAgeMs).valid.length) return;
+        buffer.push({ plantId: p.id, reading: r });
+        if (buffer.length >= PROGRESSIVE_BATCH_SIZE) flushProgressive();
+      } : undefined);
+    } finally {
+      flushProgressive();
+      await pendingWrites;
+    }
+    const coverage = inspectReadingCoverage(rawReadings, plantProviderIds,
+      explicitNow ? now : new Date(), maxReadingAgeMs);
+    const readings = coverage.valid;
+    const coverageError = coverage.missingCount > 0
+      ? `Telemetria incompleta: ${coverage.freshCount}/${coverage.expectedCount} usinas com leitura recente (${coverage.rejectedCount} registros descartados).`
+      : undefined;
     const readingRowsToUpsert: Array<{
       plantId: string;
       reading: NormalizedReading;
@@ -628,7 +666,7 @@ async function collectAccount(options: {
       if (!plantRow) continue;
       readingRowsToUpsert.push({ plantId: plantRow.id, reading: r });
     }
-    readingsUpserted = await bulkUpsertReadings(db, readingRowsToUpsert);
+    readingsUpserted += await bulkUpsertReadings(db, readingRowsToUpsert.filter((row) => !progressivelySaved.has(`${row.plantId}::${row.reading.ts.toISOString()}`)));
 
     // 2. Fetch and bulk-upsert today's daily energy
     const today = formatDayInTimezone(now, "America/Sao_Paulo");
@@ -645,12 +683,12 @@ async function collectAccount(options: {
           acc.provider === "huawei"
             ? extractHuaweiDayPowerKwh(r.raw)
             : extractIntelbrasEnergyTodayFromRaw(r.raw);
-        if (dayPowerKwh !== null) {
+        if (dayPowerKwh !== null && formatDayInTimezone(r.ts, plantRow.timezone) === formatDayInTimezone(now, plantRow.timezone)) {
           dailyRowsToUpsert.push({
             plantId: plantRow.id,
             item: {
               providerPlantId: r.providerPlantId,
-              day: today,
+              day: formatDayInTimezone(r.ts, plantRow.timezone),
               generatedKwh: dayPowerKwh,
               consumedKwh: null,
               exportedKwh: null,
@@ -713,8 +751,10 @@ async function collectAccount(options: {
       "fetchInverterReadings" in adapter &&
       typeof (adapter as { fetchInverterReadings?: unknown })
         .fetchInverterReadings === "function";
+    const lastInverterAttempt = meta?.last_inverter_attempt_at ? new Date(meta.last_inverter_attempt_at).getTime() : 0;
     const skipNightlyFroniusInverterFetch =
-      acc.provider === "fronius" && !force && (brtHour < 5 || brtHour >= 20);
+      acc.provider === "fronius" && !force && (brtHour < 5 || brtHour >= 20 ||
+        now.getTime() - lastInverterAttempt < FRONIUS_INVERTER_INTERVAL_MS);
 
     const plantIds = plantsRes.rows.map((p) => p.id);
 
@@ -747,13 +787,14 @@ async function collectAccount(options: {
         work_mode: NormalizedReading["workMode"];
         raw: unknown;
       }>(
-        `SELECT plant_id, ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode, raw
-         FROM (
-           SELECT *, ROW_NUMBER() OVER (PARTITION BY plant_id ORDER BY ts DESC) AS rn
-           FROM monitor.readings
-           WHERE plant_id = ANY($1::uuid[]) AND ts >= now() - interval '7 days'
-         ) t
-         WHERE rn <= 5`,
+        `SELECT r.plant_id, r.ts, r.pv_w, r.load_w, r.grid_w, r.battery_w, r.battery_soc, r.grid_voltage_v, r.grid_status, r.work_mode, r.raw
+         FROM unnest($1::uuid[]) AS ids(plant_id)
+         CROSS JOIN LATERAL (
+           SELECT * FROM monitor.readings
+           WHERE plant_id = ids.plant_id AND ts >= now() - interval '7 days'
+           ORDER BY ts DESC LIMIT 5
+         ) r
+         ORDER BY r.plant_id, r.ts DESC`,
         [plantIds]
       ),
       db.query<{
@@ -802,7 +843,7 @@ async function collectAccount(options: {
                   providerPlantId: r.provider_plant_id,
                   providerDeviceId: r.provider_device_id,
                 })),
-                force ? 120 : 25
+                force ? 120 : 30
               )
             : acc.provider === "foxess"
               ? readings.flatMap((r) =>
@@ -846,8 +887,18 @@ async function collectAccount(options: {
         inverterReadingsUpserted = await bulkUpsertInverterReadings(db, [
           ...dedupMap.values(),
         ]);
-      } catch {
-        // Non-fatal: continue with plant alerts
+        if (acc.provider === "fronius") await db.query(
+          `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, message)
+           VALUES ($1, 'fetchInverterReadings', $2, $3)`,
+          [acc.id, inverterReadingsUpserted > 0, `Collected ${inverterReadingsUpserted} inverter samples`]
+        );
+      } catch (err) {
+        // Historical data failure does not discard real-time readings or block plant alerts.
+        await db.query(
+          `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, message)
+           VALUES ($1, 'fetchInverterReadings', false, $2)`,
+          [acc.id, (err instanceof Error ? err.message : String(err)).slice(0, 480)]
+        ).catch(() => undefined);
       }
     }
 
@@ -927,13 +978,14 @@ async function collectAccount(options: {
           grid_voltage_v: string | null;
           mppts: MpptReading[];
         }>(
-          `SELECT device_id, ts, ac_power_w, dc_power_w, temperature_c, efficiency_pct, grid_voltage_v, mppts
-           FROM (
-             SELECT *, ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY ts DESC) AS rn
-             FROM monitor.inverter_readings
-             WHERE device_id = ANY($1::uuid[]) AND ts >= now() - interval '14 days'
-           ) t
-           WHERE rn <= 60`,
+          `SELECT r.device_id, r.ts, r.ac_power_w, r.dc_power_w, r.temperature_c, r.efficiency_pct, r.grid_voltage_v, r.mppts
+           FROM unnest($1::uuid[]) AS ids(device_id)
+           CROSS JOIN LATERAL (
+             SELECT * FROM monitor.inverter_readings
+             WHERE device_id = ids.device_id AND ts >= now() - interval '14 days'
+             ORDER BY ts DESC LIMIT 60
+           ) r
+           ORDER BY r.device_id, r.ts DESC`,
           [allInverterIds]
         ),
       ]);
@@ -1094,16 +1146,16 @@ async function collectAccount(options: {
     const dbOps: Array<Promise<unknown>> = [
       db.query(
         `UPDATE monitor.provider_accounts
-         SET status = 'ok', last_ok_at = $2, last_error = NULL
+         SET status = $3, last_ok_at = CASE WHEN $3 = 'ok' THEN $2::timestamptz ELSE last_ok_at END, last_error = $4
          WHERE id = $1`,
-        [acc.id, finishedAtIso]
+        [acc.id, finishedAtIso, coverageError ? "erro" : "ok", coverageError ?? null]
       ),
       db.query(
         `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
-         VALUES ($1, 'collect', true, 200, $2)`,
+         VALUES ($1, 'collect', $2, $3, $4)`,
         [
-          acc.id,
-          `Collected ${readings.length} readings (${inverterReadingsUpserted} inv) in ${durationMs}ms`,
+          acc.id, !coverageError, coverageError ? null : 200,
+          coverageError ?? `Collected ${readings.length} readings (${inverterReadingsUpserted} inv) in ${durationMs}ms`,
         ]
       ),
     ];
@@ -1145,13 +1197,14 @@ async function collectAccount(options: {
         provider: acc.provider,
         durationMs,
         readings: readings.length,
-        status: "ok",
+        status: coverageError ? "error" : "ok",
       },
       readingsUpserted,
       inverterReadingsUpserted,
       dailyUpserted,
       alertsOpened,
       alertsResolved,
+      ...(coverageError ? { error: { accountId: acc.id, message: coverageError } } : {}),
     };
   } catch (err) {
     const durationMs = Date.now() - startedMs;
@@ -1184,11 +1237,11 @@ async function collectAccount(options: {
         readings: 0,
         status: "error",
       },
-      readingsUpserted: 0,
-      inverterReadingsUpserted: 0,
-      dailyUpserted: 0,
-      alertsOpened: 0,
-      alertsResolved: 0,
+      readingsUpserted,
+      inverterReadingsUpserted,
+      dailyUpserted,
+      alertsOpened,
+      alertsResolved,
       error: { accountId: acc.id, message: msg },
     };
   }
@@ -1248,9 +1301,8 @@ export async function runCollector(options: {
   }
 
   // Run all provider accounts in parallel so one slow/throttled provider never delays the others
-  const settled = await Promise.allSettled(
-    accountsRes.rows.map((acc) =>
-      collectAccount({
+  const settled = await runWithConcurrency(accountsRes.rows, 4, async (acc) => {
+      const [outcome] = await Promise.allSettled([collectAccount({
         db,
         acc,
         tenantParams: paramsByTenant.get(acc.tenant_id) ?? {},
@@ -1258,9 +1310,9 @@ export async function runCollector(options: {
         explicitNow,
         force,
         fetchImpl,
-      })
-    )
-  );
+      })]);
+      return outcome;
+  });
 
   for (let i = 0; i < settled.length; i += 1) {
     const res = settled[i];

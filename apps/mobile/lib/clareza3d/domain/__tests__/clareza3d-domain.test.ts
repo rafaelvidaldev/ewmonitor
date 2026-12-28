@@ -223,7 +223,7 @@ describe("Clareza 3D domain — deriveScenario (all 13 scenarios + boundaries)",
     });
     expect(deriveScenario(s, NOW)).toBe("offline");
     expect(buildScenarioCopy("offline", s, { now: NOW }).title).toBe(
-      "Sem comunicação"
+      "Dados desatualizados"
     );
   });
 

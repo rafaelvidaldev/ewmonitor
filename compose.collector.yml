@@ -1,0 +1,10 @@
+services:
+  collector:
+    build:
+      context: .
+      dockerfile: Dockerfile.collector
+    restart: unless-stopped
+    env_file: .env.local
+    environment:
+      COLLECT_INTERVAL_MS: "30000"
+    stop_grace_period: 6m

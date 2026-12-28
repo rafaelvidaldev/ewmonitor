@@ -147,7 +147,7 @@ export function mapFoxEssRealQueryToReading(
   const { gridStatus, workMode } = mapFoxEssStatus(byVar);
 
   const ts = result.time ? new Date(result.time) : now;
-  const validTs = Number.isNaN(ts.getTime()) ? now : ts;
+  const validTs = ts;
 
   return {
     providerPlantId: sn,
@@ -252,7 +252,7 @@ export function mapFoxEssRealQueryToInverterReading(
       : null;
 
   const ts = result.time ? new Date(result.time) : now;
-  const validTs = Number.isNaN(ts.getTime()) ? now : ts;
+  const validTs = ts;
 
   return {
     providerPlantId: sn,
