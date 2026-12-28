@@ -1,15 +1,19 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import Svg, { Circle, Line, Path, Polyline } from "react-native-svg";
+import Svg, { Circle, Line, Path } from "react-native-svg";
 import { formatPtBrNumber } from "../domain/scenario";
 import { useClarezaTheme } from "../theme/ThemeContext";
 import { FONTS } from "../theme/tokens";
 import { Card } from "./Card";
 
-export interface DayChartPoint {
-  hour: number; // 0..24 decimal hour in local plant time
-  pvKw: number;
-  loadKw: number | null;
+import { chartSegments, type DayChartPoint } from "../domain/monitoring-view";
+export type { DayChartPoint } from "../domain/monitoring-view";
+
+function drawSegments(points: DayChartPoint[], key: "pvKw" | "loadKw", mapX: (hour: number) => number, mapY: (kw: number) => number, base: number) {
+  const segments = chartSegments(points, key).map(segment => segment.map(p => ({ x: mapX(p.hour), y: mapY(p.value) })));
+  const line = segments.map(coords => coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(" ")).join(" ");
+  const area = segments.filter(coords => coords.length > 1).map(coords => coords.map((c, i) => `${i ? "L" : "M"} ${c.x} ${c.y}`).join(" ") + ` L ${coords.at(-1)!.x} ${base} L ${coords[0].x} ${base} Z`).join(" ");
+  return { line, area, last: segments.at(-1)?.at(-1), dots: segments.filter(s => s.length === 1).map(s => s[0]) };
 }
 
 export function DayChartCard({
@@ -36,33 +40,22 @@ export function DayChartCard({
     const H = 64;
     const padT = 8;
     const padB = 6;
-    const minH = 5.5;
-    const maxH = 19.5;
+    const minH = 0;
+    const maxH = 24;
 
     const sorted = [...points]
       .filter((p) => p.hour >= minH && p.hour <= maxH)
       .sort((a, b) => a.hour - b.hour);
 
-    const maxKw = Math.max(1, ...sorted.map((p) => p.pvKw));
+    const maxKw = Math.max(1, ...sorted.map((p) => p.pvKw ?? 0));
     const mapX = (h: number) =>
       ((Math.max(minH, Math.min(maxH, h)) - minH) / (maxH - minH)) * W;
     const mapY = (kw: number) =>
       H - padB - (kw / maxKw) * (H - padT - padB);
 
-    let pvPath = "";
-    let lastCoord: { x: number; y: number } | null = null;
-
-    if (sorted.length >= 2) {
-      const coords = sorted.map((p) => ({ x: mapX(p.hour), y: mapY(p.pvKw) }));
-      pvPath = coords
-        .map(
-          (c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`
-        )
-        .join(" ");
-      lastCoord = coords[coords.length - 1];
-
-    }
-
+    const solar = drawSegments(sorted, "pvKw", mapX, mapY, H - padB);
+    const pvPath = solar.line;
+    const lastCoord = solar.last;
     const formattedKwh =
       todayKwh !== null && todayKwh !== undefined
         ? formatPtBrNumber(todayKwh, 1)
@@ -73,7 +66,7 @@ export function DayChartCard({
         onPress={onPressStats}
         disabled={!onPressStats}
         accessibilityRole={onPressStats ? "button" : undefined}
-        accessibilityLabel={`Geração hoje: ${formattedKwh} kWh desde o nascer do sol`}
+        accessibilityLabel={todayKwh == null ? "Geração hoje: sem total disponível" : `Geração hoje: ${formattedKwh} quilowatts-hora`}
         style={[styles.heroCard, { backgroundColor: palette.card }]}
       >
         <View style={styles.heroLeft}>
@@ -119,7 +112,7 @@ export function DayChartCard({
         </View>
 
         <View style={styles.heroChartBox}>
-          {sorted.length >= 2 ? (
+          {solar.last ? (
             <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
               <Path
                 d={pvPath}
@@ -129,6 +122,7 @@ export function DayChartCard({
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
+              {solar.dots.map((pt, i) => <Circle key={i} cx={pt.x} cy={pt.y} r={2.5} fill={palette.gen} />)}
               {lastCoord ? (
                 <Circle
                   cx={lastCoord.x}
@@ -153,8 +147,8 @@ export function DayChartCard({
   const H = 120;
   const padT = 8;
   const padB = 8;
-  const minH = 5;
-  const maxH = 20;
+  const minH = 0;
+  const maxH = 24;
 
   const sorted = [...points]
     .filter((p) => p.hour >= minH && p.hour <= maxH)
@@ -162,39 +156,19 @@ export function DayChartCard({
 
   const maxKw = Math.max(
     1,
-    ...sorted.map((p) => Math.max(p.pvKw, p.loadKw ?? 0))
+    ...sorted.map((p) => Math.max(p.pvKw ?? 0, hasMeter ? p.loadKw ?? 0 : 0))
   );
 
   const mapX = (h: number) =>
     ((Math.max(minH, Math.min(maxH, h)) - minH) / (maxH - minH)) * W;
   const mapY = (kw: number) => H - padB - (kw / maxKw) * (H - padT - padB);
 
-  let pvLine = "";
-  let pvArea = "";
-  let loadLine = "";
-  let lastPt: { x: number; y: number } | null = null;
-
-  if (sorted.length >= 2) {
-    const coords = sorted.map((p) => ({ x: mapX(p.hour), y: mapY(p.pvKw) }));
-    pvLine = coords
-      .map(
-        (c, idx) => `${idx === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`
-      )
-      .join(" ");
-    pvArea = `${pvLine} L ${coords[coords.length - 1].x.toFixed(1)} ${(
-      H - padB
-    ).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(H - padB).toFixed(1)} Z`;
-    lastPt = coords[coords.length - 1];
-
-    if (hasMeter) {
-      const loadCoords = sorted
-        .filter((p) => p.loadKw !== null)
-        .map((p) => `${mapX(p.hour).toFixed(1)},${mapY(p.loadKw!).toFixed(1)}`);
-      if (loadCoords.length >= 2) {
-        loadLine = loadCoords.join(" ");
-      }
-    }
-  }
+  const solar = drawSegments(sorted, "pvKw", mapX, mapY, H - padB);
+  const load = hasMeter ? drawSegments(sorted, "loadKw", mapX, mapY, H - padB) : null;
+  const pvLine = solar.line;
+  const pvArea = solar.area;
+  const loadLine = load?.line;
+  const lastPt = solar.last;
 
   const nowX = mapX(nowHour);
 
@@ -212,6 +186,7 @@ export function DayChartCard({
         {onPressStats && (
           <Pressable
             onPress={onPressStats}
+            accessibilityRole="button"
             hitSlop={10}
             style={styles.linkBtn}
           >
@@ -256,7 +231,7 @@ export function DayChartCard({
         )}
       </View>
 
-      {sorted.length < 2 ? (
+      {!solar.last && !load?.last ? (
         <View style={[styles.emptyBox, { borderColor: palette.grid }]}>
           <Text
             style={[
@@ -264,7 +239,7 @@ export function DayChartCard({
               { color: palette.sub, fontFamily: FONTS.regular },
             ]}
           >
-            Aguardando mais leituras de hoje para desenhar a curva solar.
+            Sem leituras disponíveis para o gráfico de hoje.
           </Text>
         </View>
       ) : (
@@ -297,8 +272,8 @@ export function DayChartCard({
               strokeLinejoin="round"
             />
             {loadLine ? (
-              <Polyline
-                points={loadLine}
+              <Path
+                d={loadLine}
                 fill="none"
                 stroke={palette.cons}
                 strokeWidth={2}
@@ -306,6 +281,8 @@ export function DayChartCard({
                 strokeLinejoin="round"
               />
             ) : null}
+            {solar.dots.map((pt, i) => <Circle key={`pv-${i}`} cx={pt.x} cy={pt.y} r={2.5} fill={palette.gen} />)}
+            {load?.dots.map((pt, i) => <Circle key={`load-${i}`} cx={pt.x} cy={pt.y} r={2.5} fill={palette.cons} />)}
             {nowHour >= minH && nowHour <= maxH && (
               <Line
                 x1={nowX}
@@ -336,7 +313,7 @@ export function DayChartCard({
                 { color: palette.axis, fontFamily: FONTS.semibold },
               ]}
             >
-              6h
+              0h
             </Text>
             <Text
               style={[
@@ -352,12 +329,13 @@ export function DayChartCard({
                 { color: palette.axis, fontFamily: FONTS.semibold },
               ]}
             >
-              18h
+              24h
             </Text>
           </View>
         </View>
       )}
 
+      {(solar.last || load?.last) && <Text style={[styles.summary, { color: palette.sub }]}>Potência em kW · lacunas representam ausência de leituras. {solar.last ? "Último ponto solar disponível no período." : "Sem dados solares."}</Text>}
       {summaryText && (
         <Text
           style={[
@@ -418,7 +396,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   title: { fontSize: 16 },
-  linkBtn: { minHeight: 36, justifyContent: "center" },
+  linkBtn: { minHeight: 48, justifyContent: "center" },
   linkText: { fontSize: 12.5 },
   legendRow: { flexDirection: "row", gap: 14, marginTop: 2 },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },

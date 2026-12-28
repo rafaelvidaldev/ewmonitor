@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useSelectedPlant } from "../../plant-context";
-import { mobileFetch } from "../../api";
+import { usePlantDetail } from "../use-plant-detail";
+import { DetailState } from "../components/DetailState";
+import { energyNumber, periodRows, plantClock, sumKnown } from "../domain/monitoring-view";
 import { Card } from "../components/Card";
 import { formatCurrencyPtBr, formatKwhPtBr, formatPtBrNumber } from "../domain/scenario";
 import { useClarezaTheme } from "../theme/ThemeContext";
@@ -15,52 +17,12 @@ export function EconomyScreen() {
   const { selectedPlant } = useSelectedPlant();
   const insets = useSafeAreaInsets();
 
-  const [daily, setDaily] = useState<Array<{ day: string; generated_kwh: string | null }>>([]);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadData = useCallback(async () => {
-    if (!selectedPlant) return;
-    try {
-      const res = await mobileFetch<{
-        dailyEnergy: Array<{ day: string; generated_kwh: string | null }>;
-      }>(`/api/plants/${selectedPlant.id}?range=month`);
-      setDaily(res.dailyEnergy ?? []);
-    } catch {
-      // ignore
-    }
-  }, [selectedPlant]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  }, [loadData]);
-
-  const todayKwh =
-    selectedPlant?.today_kwh !== null && selectedPlant?.today_kwh !== undefined && selectedPlant.today_kwh !== ""
-      ? Number(selectedPlant.today_kwh)
-      : null;
-
-  const monthPrefix = new Date().toISOString().slice(0, 7);
-  const monthFromDaily = daily
-    .filter((d) => d.day.startsWith(monthPrefix))
-    .reduce((acc, r) => acc + (Number(r.generated_kwh ?? 0) || 0), 0);
-
-  const monthKwh =
-    selectedPlant?.month_kwh !== null && selectedPlant?.month_kwh !== undefined && selectedPlant.month_kwh !== ""
-      ? Number(selectedPlant.month_kwh)
-      : daily.length > 0
-        ? monthFromDaily
-        : null;
-
-  const totalKwh =
-    selectedPlant?.total_kwh !== null && selectedPlant?.total_kwh !== undefined && selectedPlant.total_kwh !== ""
-      ? Number(selectedPlant.total_kwh)
-      : null;
+  const detail = usePlantDetail<{ dailyEnergy: Array<{ day: string; generated_kwh: string | null }> }>(selectedPlant?.id, selectedPlant?.last_ts, "month");
+  const daily = detail.data?.dailyEnergy ?? [];
+  const todayKwh = energyNumber(selectedPlant?.today_kwh);
+  const monthRows = periodRows(daily, "month", plantClock(new Date(), selectedPlant?.timezone)?.day ?? "");
+  const monthKwh = energyNumber(selectedPlant?.month_kwh) ?? sumKnown(monthRows, r => r.generated_kwh).value;
+  const totalKwh = energyNumber(selectedPlant?.total_kwh);
 
   const byDayDesc = useMemo(() => [...daily].slice(-14).reverse(), [daily]);
 
@@ -69,22 +31,24 @@ export function EconomyScreen() {
       style={[styles.container, { backgroundColor: palette.bg }]}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
+        <RefreshControl refreshing={detail.loading && Boolean(detail.data)} onRefresh={() => void detail.reload()} tintColor={palette.num} />
       }
     >
       <View style={[styles.headerPad, { paddingTop: Math.max(insets.top, 12) + 8 }]}>
         <Text style={[styles.title, { color: palette.text, fontFamily: FONTS.extrabold }]}>
-          Economia
+          Energia e valor estimado
         </Text>
         <Text style={[styles.sub, { color: palette.sub, fontFamily: FONTS.regular }]}>
           {selectedPlant?.name ?? "Selecione uma usina"}
         </Text>
       </View>
 
+      <DetailState loading={detail.loading} hasData={Boolean(detail.data)} error={detail.error} reload={detail.reload} emptyText={!selectedPlant ? "Selecione uma usina na tela Início." : undefined}/>
+
       {/* Blue Hero Block (#0B1E6D per §9.4 / Economia.dc.html) */}
       <View style={styles.heroCard}>
         <Text style={styles.heroLabel}>
-          {totalKwh !== null ? "Geração acumulada desde a instalação" : "Geração no mês atual"}
+          {tariffBrl && tariffBrl > 0 ? (totalKwh !== null ? "Valor bruto da geração acumulada" : "Valor bruto da geração no mês") : (totalKwh !== null ? "Geração acumulada desde a instalação" : "Geração no mês atual")}
         </Text>
         <Text style={styles.heroValue}>
           {tariffBrl !== null && tariffBrl > 0
@@ -99,7 +63,7 @@ export function EconomyScreen() {
         </Text>
         <Text style={styles.heroSub}>
           {tariffBrl !== null && tariffBrl > 0
-            ? `Estimativa calculada com tarifa de R$ ${formatPtBrNumber(tariffBrl, 2)}/kWh configurada no seu Perfil.`
+            ? `Geração multiplicada pela tarifa de R$ ${formatPtBrNumber(tariffBrl, 2)}/kWh. Não representa economia líquida na conta; créditos, consumo e encargos não estão considerados.`
             : "Configure o valor da tarifa de energia no Perfil para converter sua geração em reais (R$)."}
         </Text>
         {tariffBrl === null && (
@@ -124,7 +88,7 @@ export function EconomyScreen() {
               : formatKwhPtBr(todayKwh, 1)}
           </Text>
           <Text style={{ fontSize: 11.5, color: palette.sub, fontFamily: FONTS.regular }}>
-            Energia gerada hoje.
+            {tariffBrl ? "Valor bruto estimado de hoje." : "Energia gerada hoje."}
           </Text>
         </View>
 
@@ -138,7 +102,7 @@ export function EconomyScreen() {
               : formatKwhPtBr(monthKwh, 0)}
           </Text>
           <Text style={{ fontSize: 11.5, color: palette.sub, fontFamily: FONTS.regular }}>
-            Produção solar acumulada no mês.
+            {tariffBrl ? "Valor bruto estimado no período." : "Energia solar registrada no mês."}
           </Text>
         </View>
       </View>
@@ -149,11 +113,11 @@ export function EconomyScreen() {
         </Text>
         {byDayDesc.length === 0 ? (
           <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.regular }}>
-            Ainda sem histórico diário registrado.
+            {detail.loading ? "Buscando histórico…" : detail.error ? "Histórico indisponível." : "Ainda sem histórico diário registrado."}
           </Text>
         ) : (
           byDayDesc.map((d) => {
-            const val = Number(d.generated_kwh ?? 0) || 0;
+            const val = energyNumber(d.generated_kwh);
             const [, mm, dd] = d.day.split("-");
             return (
               <View key={d.day} style={[styles.dayRow, { borderTopColor: palette.line }]}>
@@ -161,7 +125,7 @@ export function EconomyScreen() {
                   {dd}/{mm}
                 </Text>
                 <Text style={{ fontSize: 14, color: palette.num, fontFamily: FONTS.extrabold }}>
-                  {tariffBrl && tariffBrl > 0
+                  {val === null ? "—" : tariffBrl && tariffBrl > 0
                     ? `${formatCurrencyPtBr(val * tariffBrl, 2)} (${formatPtBrNumber(val, 1)} kWh)`
                     : formatKwhPtBr(val, 1)}
                 </Text>

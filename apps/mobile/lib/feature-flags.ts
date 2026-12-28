@@ -5,11 +5,11 @@ const FLAG_KEY = "ew_visual_clareza_3d";
 
 /**
  * Feature flag `visualClareza3D` (INSTRUCOES.md §2.2):
- * - Default: `true` in development (`__DEV__`), `false` in production until approval.
+ * - Default: painel Clareza no dev e produção; maquete 3D sob demanda.
  * - Can be toggled dynamically in Profile (dev mode) without losing 2D fallback.
  */
 export function getDefaultVisualClareza3D(): boolean {
-  return typeof __DEV__ !== "undefined" ? Boolean(__DEV__) : false;
+  return true;
 }
 
 export async function loadVisualClareza3DFlag(): Promise<boolean> {

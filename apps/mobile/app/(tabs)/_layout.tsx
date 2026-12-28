@@ -34,7 +34,7 @@ export default function TabsLayout() {
       numberOfLines={1}
       adjustsFontSizeToFit
       minimumFontScale={0.78}
-      allowFontScaling={false}
+      allowFontScaling
       style={{
         fontSize: 10.5,
         fontFamily: FONTS.semibold,
@@ -53,7 +53,7 @@ export default function TabsLayout() {
           ? {
               headerShown: false,
               animation: reduceMotion ? "none" : "fade",
-              tabBarAllowFontScaling: false,
+              tabBarAllowFontScaling: true,
               tabBarStyle: {
                 backgroundColor: palette.tab,
                 borderTopColor: palette.line,
@@ -71,7 +71,7 @@ export default function TabsLayout() {
                 marginTop: 2,
               },
               tabBarItemStyle: {
-                minHeight: 44,
+                minHeight: 48,
                 paddingHorizontal: 2,
               },
             }
@@ -123,9 +123,9 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="stats"
         options={{
-          title: "Dados",
+          title: "Histórico",
           href: visualClareza3D ? undefined : null,
-          tabBarLabel: ({ focused }) => renderClarezaLabel("Dados", focused),
+          tabBarLabel: ({ focused }) => renderClarezaLabel("Histórico", focused),
           tabBarIcon: ({ focused, color }) => (
             <ClarezaTabIcon focused={focused}>
               <BarChart2 size={20} color={color} strokeWidth={2} />
@@ -143,9 +143,9 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="equipment"
         options={{
-          title: "Dispositivos",
+          title: "Equipamentos",
           href: visualClareza3D ? undefined : null,
-          tabBarLabel: ({ focused }) => renderClarezaLabel("Dispositivos", focused),
+          tabBarLabel: ({ focused }) => renderClarezaLabel("Equip.", focused),
           tabBarIcon: ({ focused, color }) => (
             <ClarezaTabIcon focused={focused}>
               <Layers size={20} color={color} strokeWidth={2} />

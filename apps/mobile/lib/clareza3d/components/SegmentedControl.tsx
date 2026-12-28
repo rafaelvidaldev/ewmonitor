@@ -67,7 +67,7 @@ const styles = StyleSheet.create({
   },
   item: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 48,
     borderRadius: RADII.chip_pill,
     alignItems: "center",
     justifyContent: "center",

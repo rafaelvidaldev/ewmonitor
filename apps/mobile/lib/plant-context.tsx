@@ -1,12 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { mobileFetch } from "./api";
+import type { MobileTelemetryV2 } from "./clareza3d/domain/telemetry-view";
+import { resolveSelectedPlantId } from "./clareza3d/domain/monitoring-view";
 
 export interface MobilePlant {
   id: string;
   name: string;
   kwp: string | null;
   city: string | null;
+  timezone?: string | null;
+  telemetry?: MobileTelemetryV2;
   provider?: string | null;
   has_battery: boolean;
   kind?: string | null;
@@ -35,6 +39,8 @@ interface PlantContextValue {
   plants: MobilePlant[];
   selectedPlant: MobilePlant | null;
   selectedIdx: number;
+  selectedId: string | null;
+  setSelectedId: (id: string) => void;
   setSelectedIdx: (idx: number) => void;
   loading: boolean;
   reloadPlants: () => Promise<void>;
@@ -46,6 +52,8 @@ const PlantContext = createContext<PlantContextValue>({
   plants: [],
   selectedPlant: null,
   selectedIdx: 0,
+  selectedId: null,
+  setSelectedId: () => {},
   setSelectedIdx: () => {},
   loading: false,
   reloadPlants: async () => {},
@@ -55,7 +63,7 @@ const PlantContext = createContext<PlantContextValue>({
 
 export function PlantProvider({ children }: { children: React.ReactNode }) {
   const [plants, setPlants] = useState<MobilePlant[]>([]);
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const listInFlight = useRef<Promise<void> | null>(null);
@@ -74,7 +82,7 @@ export function PlantProvider({ children }: { children: React.ReactNode }) {
           const old = prev.find((x) => x.id === p.id);
           return old && isOlder(p.last_ts, old.last_ts) ? old : p;
         }));
-        setSelectedIdx((prev) => res.plants.length > 0 && prev >= res.plants.length ? 0 : prev);
+        setSavedId((prev) => resolveSelectedPlantId(res.plants, prev));
         setRefreshError(null);
       } catch {
         setRefreshError("Não foi possível atualizar. Exibindo a última leitura disponível.");
@@ -95,11 +103,11 @@ export function PlantProvider({ children }: { children: React.ReactNode }) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12_000);
       try {
-        const res = await mobileFetch<{ plant: Pick<MobilePlant, "id" | "last_ts" | "pv_w" | "load_w" | "grid_w" | "battery_w" | "battery_soc" | "grid_status" | "work_mode"> }>(
+        const res = await mobileFetch<{ plant: Pick<MobilePlant, "id" | "last_ts" | "telemetry" | "pv_w" | "load_w" | "grid_w" | "battery_w" | "battery_soc" | "grid_status" | "work_mode"> }>(
           `/api/plants/${id}/live`, { signal: controller.signal }
         );
         setPlants((prev) => prev.map((p) => p.id !== id || isOlder(res.plant.last_ts, p.last_ts)
-          ? p : { ...p, ...res.plant }));
+          ? p : { ...p, ...res.plant, telemetry: res.plant.telemetry }));
         setRefreshError(null);
       } catch {
         setRefreshError("Não foi possível atualizar. Exibindo a última leitura disponível.");
@@ -123,7 +131,11 @@ export function PlantProvider({ children }: { children: React.ReactNode }) {
     return () => { clearInterval(timer); sub.remove(); };
   }, [reloadPlants]);
 
-  const selectedPlant = plants[selectedIdx] ?? null;
+  const selectedId = resolveSelectedPlantId(plants, savedId);
+  const selectedPlant = plants.find(p => p.id === selectedId) ?? null;
+  const selectedIdx = Math.max(0, plants.findIndex(p => p.id === selectedId));
+  const setSelectedId = (id: string) => setSavedId(resolveSelectedPlantId(plants, id));
+  const setSelectedIdx = (idx: number) => { if (plants[idx]) setSavedId(plants[idx].id); };
 
   return (
     <PlantContext.Provider
@@ -131,6 +143,8 @@ export function PlantProvider({ children }: { children: React.ReactNode }) {
         plants,
         selectedPlant,
         selectedIdx,
+        selectedId,
+        setSelectedId,
         setSelectedIdx,
         loading,
         reloadPlants,

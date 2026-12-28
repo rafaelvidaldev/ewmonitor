@@ -1,4 +1,6 @@
-import { readingFreshness } from "../../lib/clareza3d/domain/freshness";
+import { telemetryFreshness, reportedPvW } from "../../lib/clareza3d/domain/telemetry-view";
+import { energyNumber } from "../../lib/clareza3d/domain/monitoring-view";
+import { formatPtBrNumber } from "../../lib/clareza3d/domain/scenario";
 import { adaptApiPlantToSnapshot } from "../../lib/clareza3d/domain/adapters";
 import React, { useState } from "react";
 import {
@@ -17,19 +19,6 @@ import { useSelectedPlant, type MobilePlant } from "../../lib/plant-context";
 import { useClarezaTheme } from "../../lib/clareza3d/theme/ThemeContext";
 import { Home3DScreen } from "../../lib/clareza3d/screens/Home3DScreen";
 
-function formatUpdatedAgo(iso: string | null): string {
-  if (!iso) return "Aguardando primeira leitura";
-  const diffMin = Math.max(
-    0,
-    Math.round((Date.now() - new Date(iso).getTime()) / 60_000)
-  );
-  if (diffMin < 1) return "Atualizado agora";
-  if (diffMin < 60) return `Atualizado há ${diffMin} min`;
-  const hours = Math.floor(diffMin / 60);
-  if (hours < 24) return `Atualizado há ${hours}h`;
-  return `Atualizado há ${Math.floor(hours / 24)}d`;
-}
-
 function getFriendlyStatus(plant: MobilePlant): {
   emoji: string;
   title: string;
@@ -37,9 +26,11 @@ function getFriendlyStatus(plant: MobilePlant): {
   bg: string;
   border: string;
 } {
-  if (readingFreshness(plant.last_ts).state !== "fresh") {
-    return {emoji:"📡",title:"Sem dados atuais",subtitle:readingFreshness(plant.last_ts).text,bg:"#1E293B",border:"#64748B"};
+  const freshness = telemetryFreshness(plant);
+  if (freshness.state !== "fresh" || plant.work_mode === "offline") {
+    return {emoji:"📡",title:"Sem dados atuais",subtitle:freshness.text,bg:"#1E293B",border:"#64748B"};
   }
+  if (!freshness.operationalCurrent) return {emoji:"📡",title:"Último registro recebido",subtitle:"O horário da medição e o estado elétrico atual não estão confirmados." + (plant.grid_status === "off" ? " Último registro indicava rede indisponível." : plant.work_mode === "fault" ? " Último registro indicava falha." : ""),bg:"#1E293B",border:"#64748B"};
   if (plant.work_mode === "backup" || plant.grid_status === "off") {
     if (!adaptApiPlantToSnapshot(plant).capabilities.hasBattery) return {emoji:"⚡",title:"Sem energia da rede elétrica",subtitle:"Sistema sem bateria de backup.",bg:"#451A03",border:"#F59E0B"};
     const soc = plant.battery_soc
@@ -65,15 +56,6 @@ function getFriendlyStatus(plant: MobilePlant): {
       border: "#EF4444",
     };
   }
-  if (!plant.last_ts || plant.work_mode === "offline") {
-    return {
-      emoji: "📡",
-      title: "Usina sem comunicação",
-      subtitle: "Verifique se a internet (Wi-Fi) do local está ligada.",
-      bg: "#1E293B",
-      border: "#94A3B8",
-    };
-  }
   if ((plant.open_alert_count ?? 0) > 0) {
     return {
       emoji: "🔔",
@@ -84,6 +66,7 @@ function getFriendlyStatus(plant: MobilePlant): {
       border: "#F59E0B",
     };
   }
+  if (plant.work_mode !== "normal" || plant.grid_status !== "on") return {emoji:"📡",title:"Registro recente",subtitle:"Estado elétrico não informado pelo fabricante.",bg:"#1E293B",border:"#64748B"};
   return {
     emoji: "✅",
     title: "Tudo certo",
@@ -117,6 +100,7 @@ function LegacyHomeScreen() {
     setSelectedIdx,
     loading,
     reloadPlants,
+    refreshError,
   } = useSelectedPlant();
   const [refreshing, setRefreshing] = useState(false);
 
@@ -147,6 +131,8 @@ function LegacyHomeScreen() {
           {plants.map((p, idx) => (
             <Pressable
               key={p.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected: idx === selectedIdx }}
               onPress={() => setSelectedIdx(idx)}
               style={[
                 styles.chip,
@@ -173,6 +159,8 @@ function LegacyHomeScreen() {
             Buscando os dados mais recentes de geração solar.
           </Text>
         </View>
+      ) : !plant && refreshError ? (
+        <View style={styles.emptyCard}><Text style={styles.emptyTitle}>Não foi possível carregar as usinas</Text><Text style={styles.emptyText}>{refreshError}</Text><Pressable accessibilityRole="button" onPress={() => void reloadPlants()} style={styles.waBtn}><Text style={styles.waBtnText}>Tentar novamente</Text></Pressable></View>
       ) : !plant ? (
         <View style={styles.emptyCard}>
           <Text style={styles.emptyTitle}>Nenhuma usina vinculada</Text>
@@ -197,8 +185,8 @@ function LegacyHomeScreen() {
           <View style={styles.headerBlock}>
             <Text style={styles.plantTitle}>{plant.name}</Text>
             <Text style={styles.updatedText}>
-              {formatUpdatedAgo(plant.last_ts)}
-              {plant.kwp ? ` • ${Number(plant.kwp).toFixed(1)} kWp` : ""}
+              {telemetryFreshness(plant).text}
+              {energyNumber(plant.kwp) !== null ? ` • ${formatPtBrNumber(energyNumber(plant.kwp)!, 1)} kWp` : ""}
             </Text>
           </View>
 
@@ -219,7 +207,7 @@ function LegacyHomeScreen() {
             );
           })()}
 
-          {readingFreshness(plant.last_ts).state === "fresh" && (() => {
+          {telemetryFreshness(plant).operationalCurrent && reportedPvW(plant) !== null && (() => {
             const snap = adaptApiPlantToSnapshot(plant);
             return <EnergyFlow2D pvKw={snap.pvKw} loadKw={snap.loadKw}
               batteryKw={snap.batteryKw !== null ? -snap.batteryKw : null} batterySoc={snap.soc}
@@ -231,7 +219,7 @@ function LegacyHomeScreen() {
             <View style={styles.kpiCard}>
               <Text style={styles.kpiLabel}>Gerado hoje</Text>
               <Text style={styles.kpiValue}>
-                {plant.today_kwh ? Number(plant.today_kwh).toFixed(1) : "—"}
+                {energyNumber(plant.today_kwh) === null ? "—" : formatPtBrNumber(energyNumber(plant.today_kwh)!, 1)}
               </Text>
               <Text style={styles.kpiUnit}>kWh</Text>
             </View>
@@ -239,9 +227,7 @@ function LegacyHomeScreen() {
             <View style={styles.kpiCard}>
               <Text style={styles.kpiLabel}>Gerado no mês</Text>
               <Text style={[styles.kpiValue, { color: "#38BDF8" }]}>
-                {plant.month_kwh
-                  ? Number(plant.month_kwh).toFixed(0)
-                  : "—"}
+                {energyNumber(plant.month_kwh) === null ? "—" : formatPtBrNumber(energyNumber(plant.month_kwh)!, 0)}
               </Text>
               <Text style={styles.kpiUnit}>kWh</Text>
             </View>
@@ -257,6 +243,7 @@ const styles = StyleSheet.create({
   content: { padding: 18, gap: 16, paddingBottom: 32 },
   selector: { marginBottom: 4 },
   chip: {
+    minHeight: 48,
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 999,

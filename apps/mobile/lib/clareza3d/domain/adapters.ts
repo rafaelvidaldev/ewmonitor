@@ -1,4 +1,5 @@
 import type { PlantSnapshot, PropertyKind } from "./types";
+import { reportedMetric, reportedPvW, type MobileTelemetryV2 } from "./telemetry-view";
 
 export interface RawApiPlantInput {
   id: string;
@@ -21,6 +22,7 @@ export interface RawApiPlantInput {
   grid_status?: "on" | "off" | "unknown" | string | null;
   work_mode?: "normal" | "backup" | "offline" | "fault" | "unknown" | string | null;
   last_ts?: string | null;
+  telemetry?: MobileTelemetryV2;
   lat?: number | null;
   lon?: number | null;
   lng?: number | null;
@@ -91,11 +93,13 @@ export function adaptApiPlantToSnapshot(
     faultAlertText?: string | null;
   }
 ): PlantSnapshot {
-  const pvW = toNum(raw.pv_w) ?? 0;
-  const rawLoadW = toNum(raw.load_w);
-  const rawGridW = toNum(raw.grid_w);
-  const rawBattW = toNum(raw.battery_w);
-  const soc = toNum(raw.battery_soc);
+  const v2 = raw.telemetry?.schemaVersion === 2 ? raw.telemetry : undefined;
+  const pvW = reportedPvW(raw) ?? 0;
+  const rawLoadW = v2 ? reportedMetric(v2.metrics.consumptionPower, "W") : toNum(raw.load_w);
+  const rawGridW = v2 ? reportedMetric(v2.metrics.gridExportPower, "W") : toNum(raw.grid_w);
+  const rawBattW = v2 ? reportedMetric(v2.metrics.batteryChargePower, "W") : toNum(raw.battery_w);
+  const rawSoc = v2 ? reportedMetric(v2.metrics.batteryStateOfCharge, "%") : toNum(raw.battery_soc);
+  const soc = rawSoc !== null && rawSoc >= 0 && rawSoc <= 100 ? rawSoc : null;
 
   const hasMeter =
     options?.hasMeterOverride ?? raw.capabilities?.hasMeter ??
@@ -105,9 +109,9 @@ export function adaptApiPlantToSnapshot(
 
   const loadKw = hasMeter && rawLoadW !== null ? Math.abs(rawLoadW) / 1000 : null;
   const gridKw = hasMeter
-    ? normalizeGridKwByProvider(raw.provider, rawGridW)
+    ? v2 ? rawGridW === null ? null : rawGridW / 1000 : normalizeGridKwByProvider(raw.provider, rawGridW)
     : null;
-  const batteryKw = normalizeBatteryKwByProvider(raw.provider, rawBattW);
+  const batteryKw = v2 ? rawBattW === null ? null : rawBattW / 1000 : normalizeBatteryKwByProvider(raw.provider, rawBattW);
 
   const gridAvailable =
     raw.grid_status === "off" || raw.work_mode === "backup"
@@ -124,7 +128,8 @@ export function adaptApiPlantToSnapshot(
         }
       : null;
 
-  const parsedUpdate = raw.last_ts ? new Date(raw.last_ts) : new Date(0);
+  const recorded = v2 ? v2.recordedAt : raw.last_ts;
+  const parsedUpdate = recorded ? new Date(recorded) : new Date(0);
   const lastUpdate = Number.isFinite(parsedUpdate.getTime()) ? parsedUpdate : new Date(0);
   const kwp = toNum(raw.kwp) ?? 7.2;
 

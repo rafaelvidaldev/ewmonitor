@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Pressable,
   RefreshControl,
@@ -7,7 +7,9 @@ import {
   Text,
   View,
 } from "react-native";
-import { mobileFetch } from "../../lib/api";
+import { usePlantDetail } from "../../lib/clareza3d/use-plant-detail";
+import { energyNumber, sumKnown, plantClock } from "../../lib/clareza3d/domain/monitoring-view";
+import { formatPtBrNumber } from "../../lib/clareza3d/domain/scenario";
 import { BRAND } from "../../lib/brand";
 import { useSelectedPlant } from "../../lib/plant-context";
 
@@ -23,49 +25,27 @@ interface DailyRow {
 
 export default function GenerationScreen() {
   const { selectedPlant } = useSelectedPlant();
-  const [readings, setReadings] = useState<ReadingRow[]>([]);
-  const [daily, setDaily] = useState<DailyRow[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
   const [view, setView] = useState<"day" | "month">("day");
-
-  const loadData = useCallback(async () => {
-    if (!selectedPlant) return;
-    try {
-      const res = await mobileFetch<{
-        readings: ReadingRow[];
-        dailyEnergy: DailyRow[];
-      }>(`/api/plants/${selectedPlant.id}?range=day`);
-      setReadings(res.readings ?? []);
-      setDaily(res.dailyEnergy ?? []);
-    } catch {
-      // handled gracefully
-    }
-  }, [selectedPlant]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  async function onRefresh() {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  }
+  const detail = usePlantDetail<{ readings: ReadingRow[]; dailyEnergy: DailyRow[] }>(selectedPlant?.id, selectedPlant?.last_ts, "month");
+  const readings = detail.data?.readings ?? [];
+  const daily = detail.data?.dailyEnergy ?? [];
+  const today = plantClock(new Date(), selectedPlant?.timezone)?.day;
 
   // Group today's readings by hour (06h..19h) for a clear, easy-to-read power curve
   const hourlyBars = useMemo(() => {
     const byHour = new Map<number, number[]>();
     for (const r of readings) {
-      const d = new Date(r.ts);
-      const h = d.getHours();
-      const kw = Number(r.pv_w ?? 0) / 1000;
-      if (!Number.isFinite(kw)) continue;
+      const clock = plantClock(new Date(r.ts), selectedPlant?.timezone);
+      const watts = energyNumber(r.pv_w);
+      if (!clock || clock.day !== today || watts === null) continue;
+      const h = Math.floor(clock.hour);
+      const kw = watts / 1000;
       const list = byHour.get(h) ?? [];
       list.push(kw);
       byHour.set(h, list);
     }
     const out: Array<{ hour: number; avgKw: number }> = [];
-    for (let h = 6; h <= 19; h += 1) {
+    for (let h = 0; h <= 23; h += 1) {
       const list = byHour.get(h);
       if (list && list.length > 0) {
         const avg = list.reduce((a, b) => a + b, 0) / list.length;
@@ -73,27 +53,16 @@ export default function GenerationScreen() {
       }
     }
     return out;
-  }, [readings]);
+  }, [readings, today, selectedPlant?.timezone]);
 
-  const peakKw = useMemo(
-    () => Math.max(0, ...readings.map((r) => Number(r.pv_w ?? 0) / 1000)),
-    [readings]
-  );
-
-  const monthSlice = useMemo(() => daily.slice(-30), [daily]);
-  const monthTotalKwh = useMemo(
-    () =>
-      monthSlice.reduce(
-        (acc, d) => acc + (Number(d.generated_kwh ?? 0) || 0),
-        0
-      ),
-    [monthSlice]
-  );
-  const maxDailyKwh = useMemo(
-    () =>
-      Math.max(1, ...monthSlice.map((d) => Number(d.generated_kwh ?? 0) || 0)),
-    [monthSlice]
-  );
+  const peaks = readings.filter(r => plantClock(new Date(r.ts), selectedPlant?.timezone)?.day === today).flatMap(r => {
+    const n = energyNumber(r.pv_w);
+    return n === null ? [] : [n / 1000];
+  });
+  const peakKw = peaks.length > 0 ? Math.max(...peaks) : null;
+  const monthSlice = daily.slice(-30);
+  const month = sumKnown(monthSlice, d => d.generated_kwh);
+  const maxDailyKwh = Math.max(1, ...monthSlice.map(d => energyNumber(d.generated_kwh) ?? 0));
 
   return (
     <ScrollView
@@ -101,8 +70,8 @@ export default function GenerationScreen() {
       contentContainerStyle={styles.content}
       refreshControl={
         <RefreshControl
-          refreshing={refreshing}
-          onRefresh={onRefresh}
+          refreshing={detail.loading}
+          onRefresh={() => void detail.reload()}
           tintColor={BRAND.primaryColor}
         />
       }
@@ -112,9 +81,14 @@ export default function GenerationScreen() {
         <Text style={styles.subtitle}>{selectedPlant.name}</Text>
       ) : null}
 
+      {detail.loading && !detail.data && <Text style={styles.empty}>Buscando dados…</Text>}
+      {detail.error && <Text accessibilityRole="alert" style={styles.empty}>{detail.error} {detail.data ? "Mostrando último histórico disponível." : ""}</Text>}
+      {!selectedPlant && <Text style={styles.empty}>Selecione uma usina na tela Início.</Text>}
+
       {/* Simple 2-Tab Toggle: Hoje vs No Mês */}
       <View style={styles.toggleRow}>
         <Pressable
+          accessibilityRole="tab" accessibilityState={{ selected: view === "day" }}
           onPress={() => setView("day")}
           style={[
             styles.toggleBtn,
@@ -131,6 +105,7 @@ export default function GenerationScreen() {
           </Text>
         </Pressable>
         <Pressable
+          accessibilityRole="tab" accessibilityState={{ selected: view === "month" }}
           onPress={() => setView("month")}
           style={[
             styles.toggleBtn,
@@ -152,7 +127,7 @@ export default function GenerationScreen() {
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Potência ao longo do dia (kW)</Text>
-            <Text style={styles.peakBadge}>Pico: {peakKw.toFixed(1)} kW</Text>
+            <Text style={styles.peakBadge}>Pico: {peakKw === null ? "—" : `${formatPtBrNumber(peakKw, 1)} kW`}</Text>
           </View>
 
           {hourlyBars.length === 0 ? (
@@ -163,14 +138,12 @@ export default function GenerationScreen() {
           ) : (
             <View style={styles.verticalChart}>
               {hourlyBars.map((b) => {
-                const maxH = Math.max(0.5, peakKw);
-                const pct = Math.max(6, Math.round((b.avgKw / maxH) * 100));
+                const maxH = Math.max(0.5, peakKw ?? 0);
+                const pct = Math.max(0, Math.round((b.avgKw / maxH) * 100));
                 return (
                   <View key={b.hour} style={styles.vBarCol}>
                     <Text style={styles.vBarValue}>
-                      {b.avgKw >= 10
-                        ? b.avgKw.toFixed(0)
-                        : b.avgKw.toFixed(1)}
+                      {formatPtBrNumber(b.avgKw, b.avgKw >= 10 ? 0 : 1)}
                     </Text>
                     <View style={styles.vBarTrack}>
                       <View
@@ -189,7 +162,7 @@ export default function GenerationScreen() {
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Últimos 30 dias (kWh)</Text>
             <Text style={styles.peakBadge}>
-              Total: {monthTotalKwh.toFixed(0)} kWh
+              Subtotal: {month.value === null ? "—" : `${formatPtBrNumber(month.value, 0)} kWh`} ({month.count}/{month.total} dias com dado)
             </Text>
           </View>
 
@@ -199,8 +172,8 @@ export default function GenerationScreen() {
             </Text>
           ) : (
             [...monthSlice].reverse().map((d) => {
-              const val = Number(d.generated_kwh ?? 0);
-              const pct = Math.max(4, Math.round((val / maxDailyKwh) * 100));
+              const val = energyNumber(d.generated_kwh);
+              const pct = Math.max(0, Math.round(((val ?? 0) / maxDailyKwh) * 100));
               const [, mm, dd] = d.day.split("-");
               return (
                 <View key={d.day} style={styles.barRow}>
@@ -210,7 +183,7 @@ export default function GenerationScreen() {
                   <View style={styles.barTrack}>
                     <View style={[styles.barFill, { width: `${pct}%` }]} />
                   </View>
-                  <Text style={styles.kwhLabel}>{val.toFixed(1)}</Text>
+                  <Text style={styles.kwhLabel}>{val === null ? "—" : formatPtBrNumber(val, 1)}</Text>
                 </View>
               );
             })

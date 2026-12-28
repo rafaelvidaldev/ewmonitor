@@ -82,7 +82,7 @@ export function TopBar({
       <Pressable
         onPress={onPressPlant}
         disabled={!canSwitchPlant}
-        accessibilityRole="button"
+        accessibilityRole={canSwitchPlant ? "button" : undefined}
         accessibilityLabel={`Usina selecionada: ${plantName}. ${
           canSwitchPlant ? "Toque para trocar de usina." : ""
         }`}
@@ -90,9 +90,7 @@ export function TopBar({
       >
         <View style={styles.nameRow}>
           <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.78}
+            numberOfLines={2}
             style={[
               styles.plantName,
               { color: palette.text, fontFamily: FONTS.extrabold },
@@ -121,36 +119,8 @@ export function TopBar({
             </Text>
           </View>
 
-          {weatherText ? (
-            <>
-              <Text style={[styles.metaSep, { color: palette.sub }]}>•</Text>
-              <View style={styles.metaItem}>
-                {weatherIcon}
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.metaText,
-                    { color: palette.text, fontFamily: FONTS.medium },
-                  ]}
-                >
-                  {weatherText}
-                </Text>
-              </View>
-            </>
-          ) : (
-            <>
-              <Text style={[styles.metaSep, { color: palette.sub }]}>•</Text>
-              <Text
-                numberOfLines={1}
-                style={[
-                  styles.metaText,
-                  { color: palette.sub, fontFamily: FONTS.medium },
-                ]}
-              >
-                {cityKwpLine}
-              </Text>
-            </>
-          )}
+          {cityKwpLine ? <Text style={[styles.metaText, { color: palette.sub, fontFamily: FONTS.medium }]}>{cityKwpLine}</Text> : null}
+          {weatherText ? <View style={styles.metaItem}>{weatherIcon}<Text style={[styles.metaText, { color: palette.text, fontFamily: FONTS.medium }]}>{weatherText}</Text></View> : null}
         </View>
       </Pressable>
     </View>
@@ -178,8 +148,8 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
   },
   bellBtn: {
-    width: 40,
-    height: 40,
+    width: 48,
+    height: 48,
     borderRadius: 20,
     borderWidth: 1,
     alignItems: "center",

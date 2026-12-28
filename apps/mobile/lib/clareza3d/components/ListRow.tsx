@@ -84,7 +84,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     paddingVertical: 11,
-    minHeight: 44,
+    minHeight: 48,
     gap: 12,
   },
   left: { flex: 1, gap: 2 },

@@ -11,6 +11,8 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
+  FlatList,
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
@@ -27,7 +29,9 @@ import {
   X,
   ZapOff,
 } from "lucide-react-native";
-import { mobileFetch } from "../../api";
+import { usePlantDetail } from "../use-plant-detail";
+import { DetailState } from "../components/DetailState";
+import { dayChartPoints, energyNumber, plantClock, readingNumber } from "../domain/monitoring-view";
 import { BRAND } from "../../brand";
 import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
@@ -36,7 +40,7 @@ import { KpiGrid, type KpiItem } from "../components/KpiGrid";
 import { NowCard } from "../components/NowCard";
 import { StatusBanner } from "../components/StatusBanner";
 import { TopBar } from "../components/TopBar";
-import { readingFreshness } from "../domain/freshness";
+import { reportedPvW, telemetryFreshness } from "../domain/telemetry-view";
 import { adaptApiPlantToSnapshot, normalizeGridKwByProvider } from "../domain/adapters";
 import {
   deriveScenario,
@@ -104,8 +108,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   const {
     plants,
     selectedPlant,
-    selectedIdx,
-    setSelectedIdx,
+    selectedId,
+    setSelectedId,
     loading,
     reloadPlants,
     reloadLivePlant,
@@ -124,7 +128,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     animation.start();
     return () => animation.stop();
   }, [selectedPlantId, isFocused, reduceMotion, entrance]);
-  const detailSeq = useRef(0);
+
   const liveActive = liveUntil > now.getTime();
   useEffect(() => {
     if (!isFocused) return;
@@ -142,48 +146,21 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     return () => clearInterval(timer);
   }, [liveActive, liveUntil, isFocused, selectedPlantId, reloadLivePlant]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [plantQuery, setPlantQuery] = useState("");
   const [expanded3D, setExpanded3D] = useState(false);
+  const [sceneEnabled, setSceneEnabled] = useState(false);
+  useEffect(() => { setExpanded3D(false); setLiveUntil(0); }, [selectedPlantId]);
   const [liveWeather, setLiveWeather] = useState<{
     tempC: number | null;
     wmoCode: number | null;
   }>({ tempC: null, wmoCode: null });
-  const [dayReadings, setDayReadings] = useState<
-    Array<{ ts: string; pv_w: string | null; load_w: string | null; grid_w: string | null }>
-  >([]);
-
-  const loadDetail = useCallback(async () => {
-    const seq = ++detailSeq.current;
-    if (!selectedPlantId) {
-      setDayReadings([]);
-      return;
-    }
-    try {
-      const res = await mobileFetch<{
-        readings: Array<{
-          ts: string;
-          pv_w: string | null;
-          load_w: string | null;
-          grid_w: string | null;
-        }>;
-      }>(`/api/plants/${selectedPlantId}?range=day`);
-      if (seq === detailSeq.current) setDayReadings(res.readings ?? []);
-    } catch {
-      // handled gracefully
-    }
-  }, [selectedPlantId, selectedPlant?.last_ts]);
-
-  useEffect(() => {
-    void loadDetail();
-  }, [loadDetail]);
-  useEffect(() => { setDayReadings([]); return () => { detailSeq.current++; }; }, [selectedPlantId]);
-
+  const detail = usePlantDetail<{ readings: Array<{ ts: string; pv_w: string | null; load_w: string | null; grid_w: string | null }> }>(selectedPlantId, selectedPlant?.last_ts, "day", isFocused);
+  const dayReadings = detail.data?.readings ?? [];
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([reloadPlants(), loadDetail()]);
-    setRefreshing(false);
-  }, [reloadPlants, loadDetail]);
-
-
+    try { await Promise.all([reloadPlants(), detail.reload()]); }
+    finally { setRefreshing(false); }
+  }, [reloadPlants, detail.reload]);
 
   const snapshot = useMemo(() => {
     if (!selectedPlant) return null;
@@ -193,7 +170,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   }, [selectedPlant, getPlantProperty]);
 
   useEffect(() => {
-    if (!snapshot) return;
+    setLiveWeather({ tempC: null, wmoCode: null });
+    if (!snapshot || readingNumber(selectedPlant?.lat) === null || readingNumber(selectedPlant?.lng) === null) return;
     const key = `${snapshot.lat.toFixed(2)},${snapshot.lon.toFixed(2)}`;
     const cached = weatherCache.get(key);
     if (cached && Date.now() - cached.fetchedAt < 15 * 60_000) {
@@ -201,8 +179,9 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       return;
     }
     let cancelled = false;
+    const weatherController = new AbortController();
     fetch(
-      `https://api.open-meteo.com/v1/forecast?latitude=${snapshot.lat}&longitude=${snapshot.lon}&current=temperature_2m,weather_code`
+      `https://api.open-meteo.com/v1/forecast?latitude=${snapshot.lat}&longitude=${snapshot.lon}&current=temperature_2m,weather_code`, { signal: weatherController.signal }
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { current?: { temperature_2m?: number; weather_code?: number } } | null) => {
@@ -221,8 +200,9 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       .catch(() => undefined);
     return () => {
       cancelled = true;
+      weatherController.abort();
     };
-  }, [snapshot]);
+  }, [snapshot?.lat, snapshot?.lon, selectedPlant?.id, selectedPlant?.lat, selectedPlant?.lng]);
 
   const computed = useMemo(() => {
     if (!snapshot) return null;
@@ -232,34 +212,23 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         ? mapWmoToWeather(liveWeather.wmoCode)
         : fallbackWeather(time);
     const sunriseLabel = getSunriseLabel(snapshot.lat, snapshot.lon, now);
-    const ageState = readingFreshness(selectedPlant?.last_ts, now.getTime()).state;
+    const ageState = telemetryFreshness(selectedPlant, now.getTime()).state;
     const scenario = ageState !== "fresh" ? "offline" : deriveScenario(snapshot, now);
     const copy = buildScenarioCopy(scenario, snapshot, { now, sunriseLabel });
     const baseScene = buildSceneProps(snapshot, weather, time, now);
+    const hasPv = reportedPvW(selectedPlant) !== null;
+    const sceneUnavailable = scenario === "offline" || !hasPv || !telemetryFreshness(selectedPlant, now.getTime()).operationalCurrent;
     const sceneProps = { ...baseScene,
-      flags: { ...baseScene.flags, offline: scenario === "offline" },
+      flags: { ...baseScene.flags, offline: sceneUnavailable },
+      soc: sceneUnavailable ? null : baseScene.soc,
       showChips: false,
     };
-    const a11y = buildSceneAccessibilityLabel(snapshot, weather);
+    const a11y = sceneUnavailable ? "Fluxo de energia sem medição atual confirmada." : buildSceneAccessibilityLabel(snapshot, weather, { weatherKnown: liveWeather.wmoCode !== null });
     return { time, weather, scenario, copy, sceneProps, a11y };
-  }, [snapshot, now, liveWeather]);
+  }, [snapshot, now, liveWeather, selectedPlant]);
 
-  // Build Day Chart points in local browser/device hour
-  const chartPoints: DayChartPoint[] = useMemo(() => {
-    if (!selectedPlant) return [];
-    return dayReadings
-      .filter((r) => new Date(r.ts).toDateString() === new Date().toDateString() && r.pv_w !== null && r.pv_w !== "" && Number.isFinite(Number(r.pv_w)))
-      .map((r) => {
-        const d = new Date(r.ts);
-        const hour = d.getHours() + d.getMinutes() / 60;
-        const pvKw = Math.max(0, Number(r.pv_w ?? 0) / 1000);
-        const loadKw =
-          r.load_w !== null && r.load_w !== ""
-            ? Math.abs(Number(r.load_w)) / 1000
-            : null;
-        return { hour, pvKw, loadKw };
-      });
-  }, [dayReadings, selectedPlant]);
+  const clock = plantClock(now, selectedPlant?.timezone);
+  const chartPoints: DayChartPoint[] = dayChartPoints(dayReadings, clock?.day ?? "", selectedPlant?.timezone);
 
   // Real KPI items (never invent missing fields — Rule 4)
   const kpiItems: KpiItem[] = useMemo(() => {
@@ -285,20 +254,23 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     if (tariffBrl !== null && tariffBrl > 0 && todayKwh !== null) {
       items.push({
         key: "savings_today",
-        label: "Economia hoje",
+        label: "Valor bruto hoje",
         value: formatCurrencyPtBr(todayKwh * tariffBrl, 2),
-        meaning: "Calculado com a tarifa configurada no seu Perfil.",
+        meaning: "Geração × tarifa. Não é a economia líquida da conta.",
       });
     }
 
-    if (snapshot.capabilities.hasMeter && dayReadings.length > 0) {
+    if (snapshot.capabilities.hasMeter && !snapshot.capabilities.hasBattery && dayReadings.length > 0) {
       // Derive real instantaneous/day self-consumption ratio from today's measured readings
       let sumPv = 0;
       let sumSelf = 0;
       for (const r of dayReadings) {
-        if (r.pv_w === null || r.grid_w === null) continue;
-        const pv = Math.max(0, Number(r.pv_w) / 1000);
-        const gridExp = normalizeGridKwByProvider(selectedPlant.provider, Number(r.grid_w));
+        if (plantClock(new Date(r.ts), selectedPlant.timezone)?.day !== clock?.day) continue;
+        const pvW = energyNumber(r.pv_w);
+        const gridW = readingNumber(r.grid_w);
+        if (pvW === null || gridW === null) continue;
+        const pv = pvW / 1000;
+        const gridExp = normalizeGridKwByProvider(selectedPlant.provider, gridW);
         if (gridExp === null || !Number.isFinite(gridExp) || !Number.isFinite(pv)) continue;
         if (pv > 0.05) {
           sumPv += pv;
@@ -310,10 +282,10 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         const pct = Math.min(100, Math.round((sumSelf / sumPv) * 100));
         items.push({
           key: "autoconsumo",
-          label: "Autoconsumo",
+          label: "Autoconsumo estimado",
           value: String(pct),
           unit: "%",
-          meaning: "Parte da geração de hoje usada na hora.",
+          meaning: "Estimativa nas amostras disponíveis; não é o total medido do dia.",
         });
       }
     }
@@ -333,7 +305,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     }
 
     return items;
-  }, [selectedPlant, snapshot, tariffBrl, dayReadings]);
+  }, [selectedPlant, snapshot, tariffBrl, dayReadings, clock?.day]);
 
   if (loading && !selectedPlant) {
     return (
@@ -376,27 +348,27 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   }
 
   const profileLabel = [snapshot.capabilities.microinverter ? (snapshot.capabilities.hasBattery ? "Microinversor + bateria" : "Microinversor") : snapshot.capabilities.hasBattery ? "Com bateria" : "On-grid", snapshot.exportMode === "zero_export" ? "Grid zero" : snapshot.exportMode === "limited" ? "Exportação limitada" : null].filter(Boolean).join(" · ");
-  const cityKwpLine = `${snapshot.city} · ${formatPtBrNumber(snapshot.kwp, 1)} kWp`;
-  const freshness = readingFreshness(selectedPlant.last_ts, now.getTime());
+  const cityKwpLine = [selectedPlant.city, energyNumber(selectedPlant.kwp) !== null ? `${formatPtBrNumber(energyNumber(selectedPlant.kwp)!, 1)} kWp` : null].filter(Boolean).join(" · ");
+  const freshness = telemetryFreshness(selectedPlant, now.getTime());
   const isOffline = computed.scenario === "offline";
   const isFault = computed.scenario === "falha";
   const isIslandMode = snapshot.capabilities.hasBattery && (computed.scenario === "queda" || computed.scenario === "backup");
 
-  const statusLabel = isOffline
+  const statusLabel = !isOffline && !freshness.operationalCurrent ? "Registro recente" : isOffline
     ? freshness.state === "missing" ? "Sem dados" : freshness.state === "stale" ? "Desatualizado" : "Sem sinal"
     : isFault
       ? "Falha"
       : isIslandMode
         ? "Sem rede"
-        : computed.scenario === "queda" ? "Sem rede" : freshness.state === "stale" ? "Desatualizado" : "Online";
-  const statusDotColor = isOffline || isFault
+        : computed.scenario === "queda" ? "Sem rede" : freshness.state === "stale" ? "Desatualizado" : selectedPlant.work_mode === "normal" ? "Operação normal" : "Leitura recente";
+  const statusDotColor = !isOffline && !freshness.operationalCurrent ? "#F59E0B" : isOffline || isFault
     ? "#E5484D"
     : isIslandMode
       ? "#F59E0B"
       : freshness.state === "stale" ? "#F59E0B" : "#19B37A";
 
   const weatherCondition = weatherLabelPtBr(computed.weather, computed.time);
-  const weatherText =
+  const weatherText = readingNumber(selectedPlant.lat) === null || readingNumber(selectedPlant.lng) === null || liveWeather.wmoCode === null ? undefined :
     liveWeather.tempC !== null
       ? `${Math.round(liveWeather.tempC)} °C · ${weatherCondition}`
       : weatherCondition;
@@ -406,7 +378,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       ? Number(selectedPlant.today_kwh)
       : null;
 
-  const nowDecimalHour = now.getHours() + now.getMinutes() / 60;
+  const nowDecimalHour = clock?.hour ?? 0;
   const secondaryKpis = kpiItems.filter((k) => k.key !== "today_kwh" && k.key !== "battery");
 
   return (
@@ -416,7 +388,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         plantName={snapshot.name}
         hasUnreadAlerts={!alertsMuted && (selectedPlant.open_alert_count ?? 0) > 0}
         canSwitchPlant={plants.length > 1}
-        onPressPlant={() => setPickerOpen(true)}
+        onPressPlant={() => { setPlantQuery(""); setPickerOpen(true); }}
         onPressSupport={() => router.push("/support")}
         onPressNotifications={() => router.push("/notifications")}
         statusLabel={statusLabel}
@@ -452,61 +424,22 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
               </Text>
             </View>
             <Pressable accessibilityRole="button" onPress={() => setLiveUntil(liveActive ? 0 : Date.now() + 60_000)}
-              style={{ minHeight: 44, paddingHorizontal: 10, justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: palette.btnLine, backgroundColor: liveActive ? palette.accentBg : palette.btn }}>
+              style={{ minHeight: 48, paddingHorizontal: 10, justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: palette.btnLine, backgroundColor: liveActive ? palette.accentBg : palette.btn }}>
               <Text style={{ color: palette.text, fontFamily: FONTS.bold, fontSize: 12 }}>
                 {liveActive ? `Parar (${Math.ceil((liveUntil - now.getTime()) / 1000)}s)` : "Ao vivo"}
               </Text>
             </Pressable>
           </View>
         </Card>
+        {!isOffline && !freshness.operationalCurrent && <Card><Text style={{ color: palette.text, fontFamily: FONTS.semibold }}>O fabricante enviou valores; o horário da medição e o estado elétrico atual não estão confirmados.{snapshot.gridAvailable === false ? " O último registro indicava rede indisponível." : isFault ? " O último registro indicava falha." : ""}</Text></Card>}
         {isOffline || freshness.state === "stale" ? (
           <Card><Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Sem dados atuais</Text>
             <Text style={{ color: palette.text, marginTop: 4 }}>{freshness.text.replace("Última leitura", "Último registro")}. Os valores instantâneos não são exibidos até chegar uma nova leitura.</Text>
           </Card>
-        ) : <NowCard snapshot={snapshot} pvAvailable={selectedPlant.pv_w !== null && selectedPlant.pv_w !== undefined && selectedPlant.pv_w !== "" && Number.isFinite(Number(selectedPlant.pv_w))} />}
-
-        <DayChartCard
-          mode="hero"
-          points={chartPoints}
-          hasMeter={snapshot.capabilities.hasMeter}
-          nowHour={nowDecimalHour}
-          todayKwh={todayKwh}
-          summaryText={null}
-          onPressStats={() => router.push("/(tabs)/stats" as never)}
-        />
-
-        <Text style={{ color: palette.text, fontSize: 17, fontFamily: FONTS.extrabold, marginHorizontal: 12 }}>Fluxo de energia</Text>
-        {/* Architectural 3D Stage Card matching visual reference */}
-        <View
-          style={[
-            styles.sceneCard,
-            { backgroundColor: palette.soft },
-          ]}
-        >
-          {economicMode ? (
-            <EconomicDiagram
-              sceneProps={computed.sceneProps}
-              accessibilityLabel={computed.a11y}
-              paused={!isFocused || reduceMotion}
-            />
-          ) : (
-            <IsometricScene
-              sceneProps={computed.sceneProps}
-              accessibilityLabel={computed.a11y}
-              isVisible={isFocused && !expanded3D}
-              reduceMotion={reduceMotion}
-              onPressExpand={() => setExpanded3D(true)}
-              offlineText={
-                isOffline
-                  ? `Sem comunicação · ${formatHourHHMM(snapshot.lastUpdate)}`
-                  : "Sem comunicação"
-              }
-            />
-          )}
-        </View>
+        ) : <NowCard snapshot={snapshot} pvAvailable={reportedPvW(selectedPlant) !== null} currentVerified={freshness.operationalCurrent} />}
 
         {/* Show prominent banner only when an abnormal alert or outage occurs */}
-        {!alertsMuted && !isOffline && !isIslandMode && computed.copy.tone !== "ok" && (
+        {freshness.operationalCurrent && !isOffline && !isIslandMode && computed.copy.tone !== "ok" && (!alertsMuted || isFault || snapshot.gridAvailable === false) && (
           <StatusBanner
             tone={computed.copy.tone}
             title={computed.copy.title}
@@ -515,7 +448,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         )}
 
         {/* Island Mode Card during grid outage */}
-        {isIslandMode && !alertsMuted && (
+        {isIslandMode && freshness.operationalCurrent && (
           <Card
             style={{
               backgroundColor: statusColors.alert.fundo,
@@ -578,13 +511,53 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           </Card>
         )}
 
+        <DetailState loading={detail.loading} error={detail.error} hasData={Boolean(detail.data)} reload={detail.reload}/>
+        <DayChartCard
+          mode="hero"
+          points={chartPoints}
+          hasMeter={snapshot.capabilities.hasMeter}
+          nowHour={nowDecimalHour}
+          todayKwh={todayKwh}
+          summaryText={null}
+          onPressStats={() => router.push("/(tabs)/stats" as never)}
+        />
+
+        <Text style={{ color: palette.text, fontSize: 17, fontFamily: FONTS.extrabold, marginHorizontal: 12 }}>Fluxo de energia</Text>
+        {/* Architectural 3D Stage Card matching visual reference */}
+        <View
+          style={[
+            styles.sceneCard,
+            { backgroundColor: palette.soft },
+          ]}
+        >
+          {!economicMode && !reduceMotion && <Pressable accessibilityRole="button" accessibilityState={{ expanded: sceneEnabled }} onPress={() => setSceneEnabled(v => !v)} style={{ minHeight: 48, paddingHorizontal: 14, justifyContent: "center", backgroundColor: palette.card }}><Text style={{ color: palette.link, textAlign: "center", fontFamily: FONTS.bold }}>{sceneEnabled ? "Usar visualização simples" : "Ver maquete 3D"}</Text></Pressable>}
+          {computed.sceneProps.flags.offline && !sceneEnabled ? <Card><Text style={{ color: palette.text, fontFamily: FONTS.semibold }}>Fluxo indisponível até chegar uma medição válida. A maquete está disponível sem os fluxos atuais.</Text></Card> : economicMode || reduceMotion || !isFocused || !sceneEnabled ? (
+            <EconomicDiagram
+              sceneProps={computed.sceneProps}
+              accessibilityLabel={computed.a11y}
+              paused={!isFocused || reduceMotion || economicMode}
+            />
+          ) : (
+            <IsometricScene
+              sceneProps={computed.sceneProps}
+              accessibilityLabel={computed.a11y}
+              isVisible={isFocused && !expanded3D}
+              reduceMotion={reduceMotion}
+              onPressExpand={() => setExpanded3D(true)}
+              offlineText={
+                isOffline ? "Sem dados recentes" : "Horário da medição não confirmado"
+              }
+            />
+          )}
+        </View>
+
         {secondaryKpis.length > 0 && <KpiGrid items={secondaryKpis} />}
       </Animated.ScrollView>
 
       {/* Fullscreen Interactive 3D Modal */}
       <Modal
         visible={expanded3D}
-        animationType="slide"
+        animationType={reduceMotion ? "none" : "slide"}
         onRequestClose={() => setExpanded3D(false)}
       >
         <View style={[styles.fullscreenWrap, { backgroundColor: palette.soft }]}>
@@ -597,9 +570,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
             aspectRatio={null}
             onPressExpand={() => setExpanded3D(false)}
             offlineText={
-              isOffline
-                ? `Sem comunicação · ${formatHourHHMM(snapshot.lastUpdate)}`
-                : "Sem comunicação"
+              isOffline ? "Sem dados recentes" : "Horário da medição não confirmado"
             }
           />
           <Pressable
@@ -617,7 +588,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       <Modal
         visible={pickerOpen}
         transparent
-        animationType="fade"
+        animationType={reduceMotion ? "none" : "fade"}
         onRequestClose={() => setPickerOpen(false)}
       >
         <Pressable
@@ -625,6 +596,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           onPress={() => setPickerOpen(false)}
         >
           <View
+            accessibilityViewIsModal
             style={[
               styles.modalCard,
               { backgroundColor: palette.card, borderColor: palette.line },
@@ -640,13 +612,22 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
             >
               Escolher usina
             </Text>
-            {plants.map((p, idx) => {
-              const active = idx === selectedIdx;
+            <TextInput value={plantQuery} onChangeText={setPlantQuery} placeholder="Buscar por nome ou cidade" placeholderTextColor={palette.sub} accessibilityLabel="Buscar usina" style={{ color: palette.text, borderColor: palette.line, borderWidth: 1, padding: 12, marginBottom: 8, minHeight: 48, borderRadius: 10 }}/>
+            <FlatList
+              keyboardShouldPersistTaps="handled"
+              style={{ flexGrow: 0 }}
+              data={plants.filter(p => `${p.name} ${p.city ?? ""}`.toLocaleLowerCase("pt-BR").includes(plantQuery.trim().toLocaleLowerCase("pt-BR")))}
+              keyExtractor={p => p.id}
+              ListEmptyComponent={<Text style={{ color: palette.sub, padding: 12 }}>Nenhuma usina encontrada.</Text>}
+              renderItem={({item: p}) => {
+              const active = p.id === selectedId;
               return (
                 <Pressable
                   key={p.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
                   onPress={() => {
-                    setSelectedIdx(idx);
+                    setSelectedId(p.id);
                     setPickerOpen(false);
                   }}
                   style={[
@@ -680,7 +661,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
                   )}
                 </Pressable>
               );
-            })}
+            }}/><Pressable accessibilityRole="button" onPress={() => setPickerOpen(false)} style={{ minHeight: 48, justifyContent: "center" }}><Text style={{ color: palette.text, textAlign: "center", fontFamily: FONTS.bold }}>Fechar</Text></Pressable>
           </View>
         </Pressable>
       </Modal>
@@ -712,8 +693,8 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 46,
     right: 16,
-    width: 40,
-    height: 40,
+    width: 48,
+    height: 48,
     borderRadius: 20,
     backgroundColor: "rgba(255,255,255,0.95)",
     alignItems: "center",
@@ -728,14 +709,14 @@ const styles = StyleSheet.create({
   islandBtns: { flexDirection: "row", gap: 8, marginTop: 4 },
   islandBtn: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 48,
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 10,
   },
   primaryBtn: {
-    minHeight: 44,
+    minHeight: 48,
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
@@ -748,6 +729,7 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   modalCard: {
+    maxHeight: "85%",
     borderRadius: 20,
     borderWidth: 1,
     padding: 18,

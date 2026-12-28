@@ -34,10 +34,12 @@ interface MetricCardData {
 export function NowCard({
   snapshot,
   pvAvailable = true,
+  currentVerified = false,
 }: {
   snapshot: PlantSnapshot;
   nowSentence?: string;
   pvAvailable?: boolean;
+  currentVerified?: boolean;
 }) {
   const { palette } = useClarezaTheme();
   const { hasMeter, hasBattery } = snapshot.capabilities;
@@ -158,7 +160,7 @@ export function NowCard({
           { color: palette.text, fontFamily: FONTS.extrabold },
         ]}
       >
-        Agora
+        {currentVerified ? "Agora" : "Últimos valores informados"}
       </Text>
 
       <View style={styles.rowsWrap}>
@@ -213,7 +215,7 @@ export function NowCard({
                     { color: palette.sub, fontFamily: FONTS.regular },
                   ]}
                 >
-                  {card.subtitle}
+                  {currentVerified ? card.subtitle : card.subtitle.replace(/ agora/g, "").replace("rede indisponível", "rede indisponível no registro")}
                 </Text>
               </View>
             ))}

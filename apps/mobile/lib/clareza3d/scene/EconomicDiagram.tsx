@@ -245,7 +245,7 @@ export function EconomicDiagram({
         >
           <BatteryCharging size={20} strokeWidth={2} color={FLOW_COLORS.bateria} />
           <Text style={[styles.nLabel, { color: palette.sub, fontFamily: FONTS.semibold }]}>
-            Bateria {soc !== null ? `${Math.round(soc)}%` : ""}
+            Bateria {!off && soc !== null ? `${Math.round(soc)}%` : ""}
           </Text>
           <Text style={[styles.nVal, { color: palette.num, fontFamily: FONTS.extrabold }]}>
             {off || batteryKw === null ? "—" : formatKwPtBr(Math.abs(batteryKw))}

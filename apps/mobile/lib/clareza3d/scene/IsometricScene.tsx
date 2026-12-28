@@ -7,6 +7,7 @@ import { FONTS, RADII } from "../theme/tokens";
 import { ANIMATED_PATHS } from "./animated-paths";
 import { computeSceneModel } from "./scene-logic";
 import { THREE_SCENE_JS } from "./three-scene-bundle.generated";
+import { EconomicDiagram } from "./EconomicDiagram";
 import type { ThreeScenePayload } from "./three-scene-source";
 
 function buildPayload(sceneProps: SceneProps): ThreeScenePayload {
@@ -70,8 +71,12 @@ function buildWebViewHtml(initialPayload: ThreeScenePayload): string {
   <div id="chip-load" class="chip"><div class="row"><span class="dot"></span><span class="lbl"></span></div><span class="val"></span></div>
   <div id="chip-grid" class="chip"><div class="row"><span class="dot"></span><span class="lbl"></span></div><span class="val"></span></div>
   <div id="chip-bat" class="chip"><div class="row"><span class="dot"></span><span class="lbl"></span></div><span class="val"></span></div>
-  <script>window.__INITIAL_SCENE__ = ${safeInitial};</script>
+  <script>window.__INITIAL_SCENE__ = ${safeInitial};
+    window.addEventListener("error", function() { window.ReactNativeWebView && window.ReactNativeWebView.postMessage("scene-error"); });
+    document.addEventListener("webglcontextlost", function() { window.ReactNativeWebView && window.ReactNativeWebView.postMessage("scene-error"); }, true);
+  </script>
   <script>${safeScript}</script>
+  <script>window.ReactNativeWebView && window.ReactNativeWebView.postMessage(typeof window.updateScene === "function" ? "scene-ready" : "scene-error");</script>
 </body>
 </html>`;
 }
@@ -106,6 +111,13 @@ export function IsometricScene({
   const webViewRef = useRef<WebView<unknown> | null>(null);
   const loadedRef = useRef(false);
   const [spinning360, setSpinning360] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready || failed) return;
+    const timeout = setTimeout(() => setFailed(true), 8000);
+    return () => clearTimeout(timeout);
+  }, [ready, failed]);
 
   const [appActive, setAppActive] = useState(AppState.currentState === "active");
   const [frozenByIdle, setFrozenByIdle] = useState(false);
@@ -184,11 +196,9 @@ export function IsometricScene({
     [resetIdleTimer]
   );
 
+  if (failed || reduceMotion) return <EconomicDiagram sceneProps={sceneProps} accessibilityLabel={accessibilityLabel} paused={reduceMotion || !isVisible} topLeftPill={topLeftPill} topRightPill={topRightPill}/>;
   return (
     <View
-      accessible
-      accessibilityRole="image"
-      accessibilityLabel={accessibilityLabel}
       onTouchStart={resetIdleTimer}
       style={[
         styles.frame,
@@ -212,8 +222,18 @@ export function IsometricScene({
         showsHorizontalScrollIndicator={false}
         showsVerticalScrollIndicator={false}
         androidLayerType="hardware"
+        accessible={false}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
         onLoadEnd={handleLoadEnd}
+        onMessage={event => {
+          if (event.nativeEvent.data === "scene-error") setFailed(true);
+          if (event.nativeEvent.data === "scene-ready") { setReady(true); handleLoadEnd(); }
+        }}
+        onError={() => setFailed(true)}
+        onContentProcessDidTerminate={() => setFailed(true)}
       />
+      <View accessible accessibilityRole="image" accessibilityLabel={accessibilityLabel} pointerEvents="none" style={StyleSheet.absoluteFill}/>
 
       {/* Offline Veil + Pill */}
       {sceneProps.flags.offline && (
@@ -232,12 +252,13 @@ export function IsometricScene({
       {topRightPill ? <View style={styles.topRight}>{topRightPill}</View> : null}
 
       {/* Bottom 3D Studio Controls (360° orbit + Fullscreen expand) matching visual reference */}
-      {showControls && (
+      {showControls && ready && (
         <>
           <Pressable
             onPress={handleToggle360}
             accessibilityRole="button"
-            accessibilityLabel="Girar cena 3D em 360 graus"
+            accessibilityLabel={spinning360 ? "Parar rotação" : "Girar cena 3D em 360 graus"}
+            accessibilityState={{ selected: spinning360 }}
             style={[
               styles.spin360Btn,
               spinning360 && styles.spin360BtnActive,
@@ -385,8 +406,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   expandBtn: {
-    width: 34,
-    height: 34,
+    width: 48,
+    height: 48,
     borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",

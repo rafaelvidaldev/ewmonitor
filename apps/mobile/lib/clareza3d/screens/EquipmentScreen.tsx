@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -9,7 +9,11 @@ import {
   Cpu,
   Smartphone,
 } from "lucide-react-native";
-import { mobileFetch } from "../../api";
+import { usePlantDetail } from "../use-plant-detail";
+import { DetailState } from "../components/DetailState";
+import { readingNumber, latestReading } from "../domain/monitoring-view";
+import { readingFreshness } from "../domain/freshness";
+import { telemetryFreshness } from "../domain/telemetry-view";
 import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
 import { ListRow } from "../components/ListRow";
@@ -48,49 +52,21 @@ export function EquipmentScreen() {
   const { selectedPlant } = useSelectedPlant();
   const insets = useSafeAreaInsets();
 
-  const [devices, setDevices] = useState<DeviceItem[]>([]);
-  const [invReadings, setInvReadings] = useState<InvReading[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const deviceRequest = useRef(0);
-  useEffect(() => { deviceRequest.current++; setDevices([]); setInvReadings([]); }, [selectedPlant?.id]);
-
-  const loadDevices = useCallback(async () => {
-    const seq = ++deviceRequest.current;
-    if (!selectedPlant) return;
-    try {
-      const res = await mobileFetch<{
-        devices: DeviceItem[];
-        inverterReadings: InvReading[];
-      }>(`/api/plants/${selectedPlant.id}?range=day`);
-      if (seq === deviceRequest.current) { setDevices(res.devices ?? []); setInvReadings(res.inverterReadings ?? []); }
-    } catch {
-      // handled gracefully
-    }
-  }, [selectedPlant?.id, selectedPlant?.last_ts]);
-
-  useEffect(() => {
-    void loadDevices();
-  }, [loadDevices]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadDevices();
-    setRefreshing(false);
-  }, [loadDevices]);
-
+  const detail = usePlantDetail<{ devices: DeviceItem[]; inverterReadings: InvReading[] }>(selectedPlant?.id, selectedPlant?.last_ts);
+  const devices = detail.data?.devices ?? [];
+  const invReadings = detail.data?.inverterReadings ?? [];
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(timer); }, []);
   const hasBattery = selectedPlant ? adaptApiPlantToSnapshot(selectedPlant).capabilities.hasBattery : false;
-  const isOffline =
-    !selectedPlant?.last_ts ||
-    selectedPlant.work_mode === "offline" ||
-    Date.now() - new Date(selectedPlant.last_ts).getTime() > 30 * 60_000;
+  const freshness = telemetryFreshness(selectedPlant, now);
+  const plantFresh = freshness.state === "fresh" && selectedPlant?.work_mode !== "offline";
 
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
+        <RefreshControl refreshing={detail.loading && Boolean(detail.data)} onRefresh={() => void detail.reload()} tintColor={palette.num} />
       }
     >
       <View style={[styles.headerPad, { paddingTop: Math.max(insets.top, 12) + 8 }]}>
@@ -98,31 +74,26 @@ export function EquipmentScreen() {
           Equipamentos
         </Text>
         <Text style={[styles.sub, { color: palette.sub, fontFamily: FONTS.regular }]}>
-          {isOffline
-            ? `Sem comunicação recente`
-            : `Tudo comunicando · última leitura ${
-                selectedPlant?.last_ts
-                  ? formatHourHHMM(new Date(selectedPlant.last_ts))
-                  : "—"
-              }`}
+          {selectedPlant?.name ?? "Selecione uma usina"} · {freshness.text}
         </Text>
       </View>
 
-      {devices.length === 0 ? (
+      <DetailState loading={detail.loading} error={detail.error} hasData={Boolean(detail.data)} reload={detail.reload} emptyText={!selectedPlant ? "Selecione uma usina na tela Início." : undefined}/>
+      {detail.data && (devices.length === 0 ? (
         <Card>
           <Text style={{ fontSize: 15, color: palette.text, fontFamily: FONTS.bold }}>
             Nenhum equipamento detalhado sincronizado ainda
           </Text>
           <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.regular, lineHeight: 19 }}>
-            Os dados gerais da usina continuam sendo monitorados normalmente.
+A lista de dispositivos ainda não está disponível. Confira o último registro da usina acima.
           </Text>
         </Card>
       ) : (
         devices.map((dev) => {
-          // Find latest inverter reading if applicable
-          const latestInv = invReadings
-            .filter((r) => r.device_id === dev.id)
-            .slice(-1)[0];
+          const latestInv = latestReading(invReadings.filter(r => r.device_id === dev.id));
+          const deviceFreshness = readingFreshness(latestInv?.ts, now);
+          const deviceFresh = deviceFreshness.state === "fresh";
+          const deviceLabel = deviceFresh ? "Registro recente" : deviceFreshness.state === "missing" ? "Sem leitura própria" : "Desatualizado";
 
           const Icon =
             dev.kind === "battery"
@@ -133,7 +104,7 @@ export function EquipmentScreen() {
                   ? Cpu
                   : Smartphone;
 
-          const tone = isOffline ? statusColors.warn : statusColors.ok;
+          const tone = deviceFresh ? statusColors.ok : statusColors.warn;
 
           return (
             <Card key={dev.id}>
@@ -155,7 +126,7 @@ export function EquipmentScreen() {
 
                 <View style={[styles.badge, { backgroundColor: tone.fundo }]}>
                   <Text style={{ fontSize: 11.5, color: tone.texto, fontFamily: FONTS.bold }}>
-                    {isOffline ? "Sem sinal" : "Online"}
+                    {deviceLabel}
                   </Text>
                 </View>
               </View>
@@ -164,16 +135,17 @@ export function EquipmentScreen() {
                 <View>
                   <ListRow
                     isFirst
-                    label="Potência AC agora"
+                    label={deviceFresh ? "Potência CA" : "Última potência CA"}
+                    subtitle={deviceFreshness.text.replace("Última leitura", "Último registro")}
                     rightText={
-                      latestInv.ac_power_w !== null
-                        ? formatKwPtBr(Number(latestInv.ac_power_w) / 1000)
+                      readingNumber(latestInv.ac_power_w) !== null
+                        ? formatKwPtBr(readingNumber(latestInv.ac_power_w)! / 1000)
                         : "—"
                     }
                   />
-                  {latestInv.temperature_c !== null && (
+                  {readingNumber(latestInv.temperature_c) !== null && (
                     <ListRow
-                      label="Temperatura interna"
+                      label={deviceFresh ? "Temperatura interna" : "Última temperatura interna"}
                       rightText={`${formatPtBrNumber(Number(latestInv.temperature_c), 1)} °C`}
                     />
                   )}
@@ -187,6 +159,7 @@ export function EquipmentScreen() {
 
               {dev.kind === "battery" && (
                 <Pressable
+                  accessibilityRole="button"
                   onPress={() => router.push("/battery")}
                   style={[styles.detailLink, { borderTopColor: palette.line }]}
                 >
@@ -199,7 +172,7 @@ export function EquipmentScreen() {
             </Card>
           );
         })
-      )}
+      ))}
 
       {selectedPlant && hasBattery && !devices.some((d) => d.kind === "battery") && (
         <Card>
@@ -208,8 +181,8 @@ export function EquipmentScreen() {
             label="Bateria da usina"
             subtitle="Ver carga atual, histórico do dia e autonomia."
             rightText={
-              selectedPlant.battery_soc !== null
-                ? `${Math.round(Number(selectedPlant.battery_soc))}%`
+              plantFresh && readingNumber(selectedPlant.battery_soc) !== null
+                ? `${Math.round(readingNumber(selectedPlant.battery_soc)!)}%`
                 : "—"
             }
             onPress={() => router.push("/battery")}

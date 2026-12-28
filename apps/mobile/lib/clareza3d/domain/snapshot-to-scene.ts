@@ -64,7 +64,8 @@ export function buildSceneProps(
  */
 export function buildSceneAccessibilityLabel(
   snapshot: PlantSnapshot,
-  weather: WeatherKind
+  weather: WeatherKind,
+  options?: { weatherKnown?: boolean }
 ): string {
   const label = propertyShortLabel(snapshot.property);
   const solarTxt = `${formatPtBrNumber(snapshot.pvKw, 1)} kW`;
@@ -73,5 +74,5 @@ export function buildSceneAccessibilityLabel(
       ? `, consumo ${formatPtBrNumber(snapshot.loadKw, 1)} kW`
       : "";
   const wTxt = weatherLabelPtBr(weather).toLowerCase();
-  return `${label}: solar ${solarTxt}${loadTxt}, ${wTxt}`;
+  return `${label}: solar ${solarTxt}${loadTxt}${options?.weatherKnown === false ? "" : `, ${wTxt}`}`;
 }

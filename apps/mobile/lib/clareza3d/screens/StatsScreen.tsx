@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { mobileFetch } from "../../api";
+import { usePlantDetail } from "../use-plant-detail";
+import { DetailState } from "../components/DetailState";
+import { completeFlow, dayChartPoints, energyNumber, periodRows, plantClock, sumKnown, type DailyRow } from "../domain/monitoring-view";
 import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
 import { DayChartCard, type DayChartPoint } from "../components/DayChartCard";
@@ -11,49 +13,15 @@ import { formatKwhPtBr, formatPtBrNumber } from "../domain/scenario";
 import { useClarezaTheme } from "../theme/ThemeContext";
 import { FLOW_COLORS, FONTS } from "../theme/tokens";
 
-interface DailyRow {
-  day: string;
-  generated_kwh: string | null;
-  consumed_kwh: string | null;
-  exported_kwh: string | null;
-  imported_kwh: string | null;
-}
-
 export function StatsScreen() {
   const { palette, getPlantProperty } = useClarezaTheme();
   const { selectedPlant } = useSelectedPlant();
   const insets = useSafeAreaInsets();
 
   const [period, setPeriod] = useState<"day" | "month" | "year">("month");
-  const [readings, setReadings] = useState<
-    Array<{ ts: string; pv_w: string | null; load_w: string | null }>
-  >([]);
-  const [daily, setDaily] = useState<DailyRow[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadStats = useCallback(async () => {
-    if (!selectedPlant) return;
-    try {
-      const res = await mobileFetch<{
-        readings: Array<{ ts: string; pv_w: string | null; load_w: string | null }>;
-        dailyEnergy: DailyRow[];
-      }>(`/api/plants/${selectedPlant.id}?range=month`);
-      setReadings(res.readings ?? []);
-      setDaily(res.dailyEnergy ?? []);
-    } catch {
-      // handled gracefully
-    }
-  }, [selectedPlant]);
-
-  useEffect(() => {
-    void loadStats();
-  }, [loadStats]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadStats();
-    setRefreshing(false);
-  }, [loadStats]);
+  const detail = usePlantDetail<{ readings: Array<{ ts: string; pv_w: string | null; load_w: string | null }>; dailyEnergy: DailyRow[] }>(selectedPlant?.id, selectedPlant?.last_ts, "month");
+  const readings = detail.data?.readings ?? [];
+  const daily = detail.data?.dailyEnergy ?? [];
 
   const snapshot = useMemo(() => {
     if (!selectedPlant) return null;
@@ -62,82 +30,33 @@ export function StatsScreen() {
     });
   }, [selectedPlant, getPlantProperty]);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const monthPrefix = todayIso.slice(0, 7);
-
-  const dayPoints: DayChartPoint[] = useMemo(() => {
-    return readings
-      .filter((r) => r.ts.slice(0, 10) === todayIso)
-      .map((r) => {
-        const d = new Date(r.ts);
-        return {
-          hour: d.getHours() + d.getMinutes() / 60,
-          pvKw: Math.max(0, Number(r.pv_w ?? 0) / 1000),
-          loadKw:
-            r.load_w !== null && r.load_w !== ""
-              ? Math.abs(Number(r.load_w)) / 1000
-              : null,
-        };
-      });
-  }, [readings, todayIso]);
-
-  const monthBars = useMemo(
-    () => daily.filter((d) => d.day.startsWith(monthPrefix)).slice(-31),
-    [daily, monthPrefix]
-  );
-
-  const monthlyTotals = useMemo(() => {
-    const byMonth = new Map<string, number>();
-    for (const d of daily) {
-      const key = d.day.slice(0, 7);
-      byMonth.set(key, (byMonth.get(key) ?? 0) + (Number(d.generated_kwh ?? 0) || 0));
-    }
-    return [...byMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [daily]);
-
-  const periodTotalKwh = useMemo(() => {
-    if (period === "day") {
-      return selectedPlant?.today_kwh ? Number(selectedPlant.today_kwh) : null;
-    }
-    const source = period === "month" ? monthBars : daily;
-    if (source.length === 0) return null;
-    return source.reduce((acc, r) => acc + (Number(r.generated_kwh ?? 0) || 0), 0);
-  }, [period, selectedPlant, monthBars, daily]);
-
-  // Real energy distribution (only shown when daily exported/consumed exist)
-  const flowBreakdown = useMemo(() => {
-    const rows = period === "month" ? monthBars : daily;
-    let gen = 0;
-    let exp = 0;
-    let imp = 0;
-    let cons = 0;
-    for (const r of rows) {
-      gen += Number(r.generated_kwh ?? 0) || 0;
-      exp += Number(r.exported_kwh ?? 0) || 0;
-      imp += Number(r.imported_kwh ?? 0) || 0;
-      cons += Number(r.consumed_kwh ?? 0) || 0;
-    }
-    const selfUsed = Math.max(0, gen - exp);
-    if (gen <= 0 && cons <= 0) return null;
-    if (exp === 0 && imp === 0 && cons === 0) return null;
-    return { gen, selfUsed, exp, imp, cons };
-  }, [period, monthBars, daily]);
+  const clock = plantClock(new Date(), selectedPlant?.timezone);
+  const todayIso = clock?.day ?? "";
+  const dayPoints = dayChartPoints(readings, todayIso, selectedPlant?.timezone);
+  const monthBars = periodRows(daily, "month", todayIso).slice(-31);
+  const source = periodRows(daily, period, todayIso);
+  const monthlyTotals = [...new Set(daily.map(d => d.day.slice(0, 7)))].sort()
+    .map(key => [key, sumKnown(daily.filter(d => d.day.startsWith(key)), d => d.generated_kwh).value] as const);
+  const subtotal = sumKnown(source, d => d.generated_kwh);
+  const periodTotalKwh = period === "day" ? energyNumber(selectedPlant?.today_kwh) : subtotal.value;
+  const flowBreakdown = snapshot?.capabilities.hasMeter
+    ? completeFlow(source, snapshot.capabilities.hasBattery)
+    : null;
 
   const maxBarKwh = Math.max(
     1,
     ...(period === "month"
-      ? monthBars.map((d) => Number(d.generated_kwh ?? 0) || 0)
-      : monthlyTotals.map((m) => m[1]))
+      ? monthBars.map((d) => energyNumber(d.generated_kwh) ?? 0)
+      : monthlyTotals.map((m) => m[1] ?? 0))
   );
 
-  const now = new Date();
 
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
+        <RefreshControl refreshing={detail.loading && Boolean(detail.data)} onRefresh={() => void detail.reload()} tintColor={palette.num} />
       }
     >
       <View style={[styles.headerPad, { paddingTop: Math.max(insets.top, 12) + 8 }]}>
@@ -149,6 +68,7 @@ export function StatsScreen() {
         </Text>
       </View>
 
+      <DetailState loading={detail.loading} error={detail.error} hasData={Boolean(detail.data)} reload={detail.reload} emptyText={!selectedPlant ? "Selecione uma usina na tela Início." : undefined}/>
       <View style={{ marginHorizontal: 12 }}>
         <SegmentedControl
           value={period}
@@ -172,13 +92,14 @@ export function StatsScreen() {
         <Text style={{ fontSize: 32, color: palette.num, fontFamily: FONTS.extrabold }}>
           {formatKwhPtBr(periodTotalKwh, 1)}
         </Text>
+        {period !== "day" && <Text style={{ color: palette.sub, fontSize: 12 }}>Dados registados: {subtotal.count} de {subtotal.total} dias disponíveis. O subtotal pode ser incompleto.</Text>}
       </Card>
 
-      {period === "day" ? (
+      {detail.data && (period === "day" ? (
         <DayChartCard
           points={dayPoints}
           hasMeter={snapshot?.capabilities.hasMeter ?? false}
-          nowHour={now.getHours() + now.getMinutes() / 60}
+          nowHour={clock?.hour ?? 0}
           summaryText="Potência gerada registrada ao longo do dia de hoje."
         />
       ) : (
@@ -193,8 +114,8 @@ export function StatsScreen() {
           ) : period === "month" ? (
             <View style={{ gap: 8, marginTop: 4 }}>
               {[...monthBars].reverse().map((d) => {
-                const val = Number(d.generated_kwh ?? 0) || 0;
-                const pct = Math.max(4, Math.round((val / maxBarKwh) * 100));
+                const val = energyNumber(d.generated_kwh);
+                const pct = Math.max(0, Math.min(100, ((val ?? 0) / maxBarKwh) * 100));
                 const isToday = d.day === todayIso;
                 const [, mm, dd] = d.day.split("-");
                 return (
@@ -229,7 +150,7 @@ export function StatsScreen() {
                         fontFamily: FONTS.bold,
                       }}
                     >
-                      {formatPtBrNumber(val, 1)}
+                      {val === null ? "—" : formatPtBrNumber(val, 1)}
                     </Text>
                   </View>
                 );
@@ -238,7 +159,7 @@ export function StatsScreen() {
           ) : (
             <View style={{ gap: 8, marginTop: 4 }}>
               {monthlyTotals.map(([ym, total]) => {
-                const pct = Math.max(6, Math.round((total / maxBarKwh) * 100));
+                const pct = Math.max(0, Math.min(100, ((total ?? 0) / maxBarKwh) * 100));
                 return (
                   <View key={ym} style={styles.barRow}>
                     <Text style={{ width: 64, fontSize: 12, color: palette.sub, fontFamily: FONTS.semibold }}>
@@ -250,7 +171,7 @@ export function StatsScreen() {
                       />
                     </View>
                     <Text style={{ width: 64, textAlign: "right", fontSize: 12.5, color: palette.num, fontFamily: FONTS.bold }}>
-                      {formatPtBrNumber(total, 0)} kWh
+                      {total === null ? "—" : `${formatPtBrNumber(total, 0)} kWh`}
                     </Text>
                   </View>
                 );
@@ -258,36 +179,23 @@ export function StatsScreen() {
             </View>
           )}
         </Card>
-      )}
+      ))}
 
       {flowBreakdown && (
         <Card>
           <Text style={{ fontSize: 16, color: palette.text, fontFamily: FONTS.extrabold }}>
             Para onde foi a energia
           </Text>
-          <View style={styles.splitRow}>
-            <View
-              style={{
-                flex: Math.max(1, flowBreakdown.selfUsed),
-                height: 12,
-                backgroundColor: FLOW_COLORS.geracao,
-                borderTopLeftRadius: 6,
-                borderBottomLeftRadius: 6,
-              }}
-            />
-            <View
-              style={{
-                flex: Math.max(1, flowBreakdown.exp),
-                height: 12,
-                backgroundColor: FLOW_COLORS.vai_para_rede,
-                borderTopRightRadius: 6,
-                borderBottomRightRadius: 6,
-              }}
-            />
-          </View>
+          {flowBreakdown.selfUsed !== null && flowBreakdown.exp !== null && (flowBreakdown.selfUsed + flowBreakdown.exp > 0) && (
+            <View style={styles.splitRow}>
+              {flowBreakdown.selfUsed > 0 && <View style={{ flex: flowBreakdown.selfUsed, height: 12, backgroundColor: FLOW_COLORS.geracao }}/>}
+              {flowBreakdown.exp > 0 && <View style={{ flex: flowBreakdown.exp, height: 12, backgroundColor: FLOW_COLORS.vai_para_rede }}/>}
+            </View>
+          )}
+          <Text style={{ color: palette.sub, fontSize: 12 }}>Somente grandezas com dados no período completo são mostradas; — indica indisponibilidade.</Text>
           <View style={{ gap: 6, marginTop: 4 }}>
             <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.medium }}>
-              Usada na hora: {formatKwhPtBr(flowBreakdown.selfUsed, 1)}
+              Autoconsumo estimado (sem bateria): {formatKwhPtBr(flowBreakdown.selfUsed, 1)}
             </Text>
             <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.medium }}>
               Enviada para a rede: {formatKwhPtBr(flowBreakdown.exp, 1)}

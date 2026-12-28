@@ -1,9 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { ArrowLeft, Info } from "lucide-react-native";
-import { mobileFetch } from "../../api";
+import { usePlantDetail } from "../use-plant-detail";
+import { DetailState } from "../components/DetailState";
+import { readingNumber, latestReading } from "../domain/monitoring-view";
+import { readingFreshness } from "../domain/freshness";
+import { telemetryFreshness, reportedPvW } from "../domain/telemetry-view";
 import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
 import { ListRow } from "../components/ListRow";
@@ -33,37 +37,14 @@ export function ModulesDetailScreen() {
   const { selectedPlant } = useSelectedPlant();
   const insets = useSafeAreaInsets();
 
-  const [invReadings, setInvReadings] = useState<InvReading[]>([]);
-  const [devices, setDevices] = useState<Array<{ id: string; model: string | null }>>([]);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadData = useCallback(async () => {
-    if (!selectedPlant) return;
-    try {
-      const res = await mobileFetch<{
-        devices: Array<{ id: string; model: string | null }>;
-        inverterReadings: InvReading[];
-      }>(`/api/plants/${selectedPlant.id}?range=day`);
-      setDevices(res.devices ?? []);
-      setInvReadings(res.inverterReadings ?? []);
-    } catch {
-      // ignore
-    }
-  }, [selectedPlant]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  }, [loadData]);
-
-  const now = useMemo(() => new Date(), []);
+  const detail = usePlantDetail<{ devices: Array<{ id: string; model: string | null }>; inverterReadings: InvReading[] }>(selectedPlant?.id, selectedPlant?.last_ts);
+  const devices = detail.data?.devices ?? [];
+  const invReadings = detail.data?.inverterReadings ?? [];
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const timer = setInterval(() => setNow(new Date()), 15_000); return () => clearInterval(timer); }, []);
+  const sceneFresh = telemetryFreshness(selectedPlant, now.getTime()).operationalCurrent && selectedPlant?.work_mode !== "offline" && reportedPvW(selectedPlant) !== null;
   const sceneBundle = useMemo(() => {
-    if (!selectedPlant) return null;
+    if (!selectedPlant || !sceneFresh) return null;
     const snap = adaptApiPlantToSnapshot(selectedPlant, {
       property: getPlantProperty(selectedPlant.id),
     });
@@ -73,15 +54,16 @@ export function ModulesDetailScreen() {
     sp.showChips = false;
     return {
       sceneProps: sp,
-      a11y: buildSceneAccessibilityLabel(snap, weather),
+      a11y: buildSceneAccessibilityLabel(snap, weather, { weatherKnown: false }),
     };
-  }, [selectedPlant, getPlantProperty, now]);
+  }, [selectedPlant, getPlantProperty, now, sceneFresh]);
 
   // Latest reading per device
   const latestByDevice = useMemo(() => {
     const map = new Map<string, InvReading>();
     for (const r of invReadings) {
-      map.set(r.device_id, r);
+      const best = latestReading([...(map.has(r.device_id) ? [map.get(r.device_id)!] : []), r]);
+      if (best) map.set(r.device_id, best);
     }
     return [...map.entries()];
   }, [invReadings]);
@@ -91,7 +73,7 @@ export function ModulesDetailScreen() {
       style={[styles.container, { backgroundColor: palette.bg }]}
       contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
+        <RefreshControl refreshing={detail.loading && Boolean(detail.data)} onRefresh={() => void detail.reload()} tintColor={palette.num} />
       }
     >
       <View style={styles.topRow}>
@@ -116,6 +98,7 @@ export function ModulesDetailScreen() {
         </View>
       </View>
 
+      <DetailState loading={detail.loading} error={detail.error} hasData={Boolean(detail.data)} reload={detail.reload}/>
       {sceneBundle && (
         <View style={[styles.sceneBox, { borderColor: palette.line }]}>
           <IsometricScene
@@ -126,7 +109,7 @@ export function ModulesDetailScreen() {
         </View>
       )}
 
-      {latestByDevice.length === 0 ? (
+      {detail.data && (latestByDevice.length === 0 ? (
         <Card>
           <View style={styles.infoRow}>
             <Info size={18} strokeWidth={2} color={palette.sub} />
@@ -143,6 +126,7 @@ export function ModulesDetailScreen() {
               <Text style={{ fontSize: 16, color: palette.text, fontFamily: FONTS.extrabold }}>
                 {devName}
               </Text>
+              <Text style={{ color: palette.sub, fontFamily: FONTS.semibold, fontSize: 12 }}>{readingFreshness(r.ts, now.getTime()).text.replace("Última leitura", "Último registro do inversor")}</Text>
               {r.mppts.map((m, idx) => (
                 <ListRow
                   key={m.index}
@@ -166,7 +150,7 @@ export function ModulesDetailScreen() {
             </Card>
           );
         })
-      )}
+      ))}
     </ScrollView>
   );
 }
@@ -176,8 +160,8 @@ const styles = StyleSheet.create({
   content: { paddingTop: 14, paddingBottom: 32, gap: 12 },
   topRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16 },
   backBtn: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     borderRadius: 22,
     borderWidth: 1,
     alignItems: "center",

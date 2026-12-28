@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import Svg, { Circle } from "react-native-svg";
 import { ArrowLeft } from "lucide-react-native";
-import { mobileFetch } from "../../api";
+import { usePlantDetail } from "../use-plant-detail";
+import { DetailState } from "../components/DetailState";
+import { readingNumber } from "../domain/monitoring-view";
+import { telemetryFreshness } from "../domain/telemetry-view";
 import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
 import { ListRow } from "../components/ListRow";
@@ -20,30 +23,13 @@ export function BatteryDetailScreen() {
   const { selectedPlant, reloadPlants } = useSelectedPlant();
   const insets = useSafeAreaInsets();
 
-  const [readings, setReadings] = useState<Array<{ ts: string; battery_soc: string | null }>>([]);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadData = useCallback(async () => {
-    if (!selectedPlant || !adaptApiPlantToSnapshot(selectedPlant).capabilities.hasBattery) return;
-    try {
-      const res = await mobileFetch<{
-        readings: Array<{ ts: string; battery_soc: string | null }>;
-      }>(`/api/plants/${selectedPlant.id}?range=day`);
-      setReadings(res.readings ?? []);
-    } catch {
-      // ignore
-    }
-  }, [selectedPlant]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await Promise.all([reloadPlants(), loadData()]);
-    setRefreshing(false);
-  }, [reloadPlants, loadData]);
+  const hasBattery = Boolean(selectedPlant && adaptApiPlantToSnapshot(selectedPlant).capabilities.hasBattery);
+  const detail = usePlantDetail<{ readings: Array<{ ts: string; battery_soc: string | null }> }>(selectedPlant?.id, selectedPlant?.last_ts, "day", hasBattery);
+  const readings = detail.data?.readings ?? [];
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(timer); }, []);
+  const fresh = telemetryFreshness(selectedPlant, now);
+  const current = fresh.state === "fresh" && selectedPlant?.work_mode !== "offline";
 
   const snapshot = selectedPlant
     ? adaptApiPlantToSnapshot(selectedPlant, {
@@ -58,7 +44,7 @@ export function BatteryDetailScreen() {
       </Pressable>
     </View>;
   }
-  const soc = snapshot?.soc ?? null;
+  const soc = current && snapshot.soc !== null && snapshot.soc >= 0 && snapshot.soc <= 100 ? snapshot.soc : null;
   const pct = soc !== null ? Math.max(0, Math.min(100, Math.round(soc))) : 0;
 
   const size = 150;
@@ -67,7 +53,7 @@ export function BatteryDetailScreen() {
   const circ = 2 * Math.PI * r;
   const dashOffset = circ * (1 - pct / 100);
 
-  const batKw = snapshot?.batteryKw ?? null;
+  const batKw = current ? snapshot.batteryKw : null;
   const stateText =
     batKw === null
       ? "Sem medição de fluxo"
@@ -77,15 +63,15 @@ export function BatteryDetailScreen() {
           ? `Abastecendo a casa (−${formatKwPtBr(batKw)})`
           : "Em espera";
 
-  const autonomyH = snapshot ? estimateAutonomyHours(snapshot) : null;
-  const socPoints = readings.filter((x) => x.battery_soc !== null).slice(-6);
+  const autonomyH = current && fresh.operationalCurrent ? estimateAutonomyHours(snapshot) : null;
+  const socPoints = readings.filter(x => { const n = readingNumber(x.battery_soc); return n !== null && n >= 0 && n <= 100; }).sort((a,b) => Date.parse(a.ts) - Date.parse(b.ts)).slice(-6);
 
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.bg }]}
       contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.num} />
+        <RefreshControl refreshing={detail.loading && Boolean(detail.data)} onRefresh={() => void Promise.all([reloadPlants(), detail.reload()])} tintColor={palette.num} />
       }
     >
       <View style={styles.topRow}>
@@ -110,6 +96,8 @@ export function BatteryDetailScreen() {
         </View>
       </View>
 
+      <DetailState loading={detail.loading} error={detail.error} hasData={Boolean(detail.data)} reload={detail.reload}/>
+      <Card><Text style={{ color: palette.sub, fontFamily: FONTS.semibold }}>{fresh.text}{!current ? " · Sem valores atuais confirmados." : ""}</Text></Card>
       <Card style={{ alignItems: "center", paddingVertical: 24 }}>
         <View style={styles.ringBox}>
           <Svg width={size} height={size}>
@@ -141,7 +129,7 @@ export function BatteryDetailScreen() {
               {soc !== null ? `${pct}%` : "—"}
             </Text>
             <Text style={{ fontSize: 12, color: palette.sub, fontFamily: FONTS.semibold }}>
-              Carga atual
+              {current ? fresh.operationalCurrent ? "Carga atual" : "Última carga informada" : "Carga não confirmada"}
             </Text>
           </View>
         </View>
@@ -154,7 +142,7 @@ export function BatteryDetailScreen() {
       <Card>
         <ListRow
           isFirst
-          label="Energia na bateria agora"
+          label={fresh.operationalCurrent ? "Potência da bateria" : "Última potência informada"}
           rightText={
             batKw !== null
               ? `${batKw > 0.05 ? "+" : batKw < -0.05 ? "−" : ""}${formatKwPtBr(batKw)}`
