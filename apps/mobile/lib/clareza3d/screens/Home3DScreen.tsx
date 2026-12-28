@@ -446,7 +446,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <View style={{ flex: 1 }}>
               <Text style={{ color: palette.sub, fontFamily: FONTS.semibold, fontSize: 12 }}>{profileLabel}</Text>
-              <Text style={{ color: freshness.state === "fresh" ? palette.text : statusColors.warn.texto, fontFamily: FONTS.bold, fontSize: 14 }}>{freshness.text}</Text>
+              <Text style={{ color: freshness.state === "fresh" ? palette.text : statusColors.warn.texto, fontFamily: FONTS.bold, fontSize: 14 }}>{selectedPlant.provider === "foxess" ? freshness.text.replace("Última leitura", "Último registro") : freshness.text}</Text>
               <Text style={{ color: palette.text, fontSize: 11, marginTop: 4 }}>
                 {refreshError ?? (liveActive ? "Consulta a cada 10 s; atualização depende do fabricante." : alertsMuted ? "Modo de testes · alertas ocultos" : "Dados do fabricante")}
               </Text>
@@ -461,7 +461,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         </Card>
         {isOffline || freshness.state === "stale" ? (
           <Card><Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Sem dados atuais</Text>
-            <Text style={{ color: palette.text, marginTop: 4 }}>{freshness.text}. Os valores instantâneos não são exibidos até chegar uma nova leitura.</Text>
+            <Text style={{ color: palette.text, marginTop: 4 }}>{freshness.text.replace("Última leitura", "Último registro")}. Os valores instantâneos não são exibidos até chegar uma nova leitura.</Text>
           </Card>
         ) : <NowCard snapshot={snapshot} pvAvailable={selectedPlant.pv_w !== null && selectedPlant.pv_w !== undefined && selectedPlant.pv_w !== "" && Number.isFinite(Number(selectedPlant.pv_w))} />}
 

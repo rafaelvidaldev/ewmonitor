@@ -271,10 +271,7 @@ export class FoxEssAdapter implements ProviderAdapter {
       if (first.deviceSN && first.deviceSN !== plant.providerPlantId) {
         throw new FoxEssApiError("Fox ESS retornou dados de outro dispositivo.");
       }
-      // The request time is not the measurement time. Never mark old/unknown data as fresh.
-      if (!first.time || !Number.isFinite(new Date(first.time).getTime())) {
-        throw new FoxEssApiError("Fox ESS retornou telemetria sem horário de medição válido.");
-      }
+      // The mapper records reception time separately when Fox ESS omits the measurement time.
       return mapFoxEssRealQueryToReading(plant.providerPlantId, first, this.now());
     });
   }

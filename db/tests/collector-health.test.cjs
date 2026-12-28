@@ -8,7 +8,7 @@ test("health report uses read-only transaction and releases the connection", asy
   const db = {connect: async () => ({query: async sql => {calls.push(sql); return {rows};}, release: () => released = true})};
   assert.deepEqual(await report(db), rows);
   assert.equal(calls[0], "BEGIN READ ONLY");
-  assert.match(calls[2], /latest_measurement_at/);
+  assert.match(calls[2], /latest_record_at/);
   assert.equal(calls.at(-1), "COMMIT");
   assert.ok(released);
 });

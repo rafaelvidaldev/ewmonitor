@@ -146,7 +146,7 @@ function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "las
   if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || Date.now() - ts >= 10 * 60_000) {
     return {
       key: "offline", label: p.last_ts && Number.isFinite(ts) ? "Desatualizado" : "Sem dados",
-      sublabel: p.last_ts && Number.isFinite(ts) ? `Última leitura ${formatRelativeTime(p.last_ts)}` : "Nenhuma leitura válida",
+      sublabel: p.last_ts && Number.isFinite(ts) ? `Último registro ${formatRelativeTime(p.last_ts)}` : "Nenhuma leitura válida",
       dotClass: "bg-slate-500", badgeClass: "bg-slate-800/90 text-slate-300 ring-1 ring-white/10", priority: 3,
     };
   }
@@ -1483,7 +1483,7 @@ export function MonitoramentoModule() {
                               </span>
                             )}
                           </div>
-                          <span title="Idade da última leitura">Leitura {formatRelativeTime(p.last_ts)}</span>
+                          <span title="Idade do último registro de telemetria">Registro {formatRelativeTime(p.last_ts)}</span>
                         </div>
                       </div>
                     </button>

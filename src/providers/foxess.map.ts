@@ -146,8 +146,10 @@ export function mapFoxEssRealQueryToReading(
 
   const { gridStatus, workMode } = mapFoxEssStatus(byVar);
 
-  const ts = result.time ? new Date(result.time) : now;
-  const validTs = ts;
+  const measuredAt = result.time ? new Date(result.time) : null;
+  const hasMeasurementTime = measuredAt !== null && Number.isFinite(measuredAt.getTime());
+  const validTs = hasMeasurementTime ? measuredAt! : now;
+  const raw = { ...result, _ew_timestamp_source: hasMeasurementTime ? "measurement" : "received", _ew_received_at: now.toISOString() };
 
   return {
     providerPlantId: sn,
@@ -160,7 +162,7 @@ export function mapFoxEssRealQueryToReading(
     gridVoltageV,
     gridStatus,
     workMode,
-    raw: result,
+    raw,
   };
 }
 
@@ -251,8 +253,10 @@ export function mapFoxEssRealQueryToInverterReading(
       ? Number(Math.min(100, Math.max(0, (acPowerW / dcPowerW) * 100)).toFixed(2))
       : null;
 
-  const ts = result.time ? new Date(result.time) : now;
-  const validTs = ts;
+  const measuredAt = result.time ? new Date(result.time) : null;
+  const hasMeasurementTime = measuredAt !== null && Number.isFinite(measuredAt.getTime());
+  const validTs = hasMeasurementTime ? measuredAt! : now;
+  const raw = { ...result, _ew_timestamp_source: hasMeasurementTime ? "measurement" : "received", _ew_received_at: now.toISOString() };
 
   return {
     providerPlantId: sn,
@@ -264,7 +268,7 @@ export function mapFoxEssRealQueryToInverterReading(
     efficiencyPct,
     gridVoltageV,
     mppts,
-    raw: result,
+    raw,
   };
 }
 

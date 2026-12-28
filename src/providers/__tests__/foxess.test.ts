@@ -147,15 +147,25 @@ describe("FoxEssAdapter (signature, rate-limit backoff & unit conversion)", () =
     }
   });
 
-  it("does not attribute missing timestamps, incorrect devices or empty measurements to a plant", async () => {
+  it("does not attribute incorrect devices or empty measurements to a plant", async () => {
     const plant = { providerPlantId: "FOX-1", name: "Test" };
     for (const first of [
-      { deviceSN: "FOX-1", datas: [{ variable: "pvPower", value: 0, unit: "kW" }] },
       { deviceSN: "FOX-2", time: "2026-12-10T15:00:00Z", datas: [{ variable: "pvPower", value: 0, unit: "kW" }] },
       { deviceSN: "FOX-1", time: "2026-12-10T15:00:00Z", datas: [] },
     ]) {
       const adapter = new FoxEssAdapter({ credentials: { apiKey: "test-key" }, fetch: async () => jsonResponse({ errno: 0, result: [first] }), maxRetries: 0 });
       await expect(adapter.fetchReadings([plant])).rejects.toThrow();
+    }
+  });
+
+  it("preserves honest reception time when the manufacturer provides no reliable measurement timestamp", async () => {
+    const now = new Date("2026-12-28T14:30:00Z");
+    for (const time of [undefined, "invalid", "2026-12-28T14:25:00Z"]) {
+      const adapter = new FoxEssAdapter({ credentials: { apiKey: "test-key" }, now: () => now, fetch: async () => jsonResponse({ errno: 0, result: [{ time, deviceSN: "FOX-1", datas: [{ variable: "pvPower", value: 0, unit: "kW" }] }] }), maxRetries: 0 });
+      const [reading] = await adapter.fetchReadings([{ providerPlantId: "FOX-1", name: "Test" }]);
+      expect(reading.pvW).toBe(0);
+      expect(reading.ts.toISOString()).toBe(time === "2026-12-28T14:25:00Z" ? new Date(time).toISOString() : now.toISOString());
+      expect(reading.raw).toMatchObject({ _ew_timestamp_source: time === "2026-12-28T14:25:00Z" ? "measurement" : "received", _ew_received_at: now.toISOString() });
     }
   });
 

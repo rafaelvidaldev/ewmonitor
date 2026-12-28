@@ -79,6 +79,8 @@ export interface PlantDetailData {
     station?: { dataItemMap?: Record<string, unknown> };
     dataItemMap?: Record<string, unknown>;
     datas?: Array<{ variable: string; unit?: string; value: string | number | null }>;
+    _ew_timestamp_source?: "measurement" | "received";
+    time?: string;
   } | null;
 }
 
@@ -741,8 +743,9 @@ export function PlantDetailView({
             {(exportMode === "zero_export" || exportMode === "limited") && <span className="px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20 text-xs text-sky-200">{exportMode === "zero_export" ? "Grid zero configurado" : "Exportação limitada"}</span>}
           </div>
           <p className={recent ? "text-xs text-slate-400" : "text-xs text-amber-300"}>
-            {latestAge === null || !Number.isFinite(latestAge) ? "Sem dados de coleta" : `Última leitura: há ${latestAge < 60 ? latestAge + " min" : latestAge < 1440 ? Math.floor(latestAge/60) + " h" : Math.floor(latestAge/1440) + " d"}${recent ? "" : " · dados desatualizados"}`}
+            {latestAge === null || !Number.isFinite(latestAge) ? "Sem dados de coleta" : `Último registro: há ${latestAge < 60 ? latestAge + " min" : latestAge < 1440 ? Math.floor(latestAge/60) + " h" : Math.floor(latestAge/1440) + " d"}${recent ? "" : " · dados desatualizados"}`}
           </p>
+          {detail.plant.provider === "foxess" && (detail.latestRaw?._ew_timestamp_source === "received" || (!detail.latestRaw?._ew_timestamp_source && !detail.latestRaw?.time)) && <p className="text-xs text-slate-400">Horário de recebimento; horário de medição não informado pelo fabricante.</p>}
           {detail.plant.city && (
             <p className="text-sm text-slate-400">{detail.plant.city}</p>
           )}

@@ -2,11 +2,11 @@
 const { Pool } = require("pg");
 const SQL = `
 WITH latest AS (
-  SELECT a.provider, p.id IS NOT NULL AS has_plant, r.ts
+  SELECT a.provider, p.id IS NOT NULL AS has_plant, r.ts, r.raw->>'_ew_timestamp_source' AS timestamp_source
   FROM monitor.provider_accounts a
   LEFT JOIN monitor.plants p ON p.provider_account_id = a.id AND p.active
   LEFT JOIN LATERAL (
-    SELECT ts FROM monitor.readings WHERE plant_id = p.id ORDER BY ts DESC LIMIT 1
+    SELECT ts, raw FROM monitor.readings WHERE plant_id = p.id ORDER BY ts DESC LIMIT 1
   ) r ON true
 ), coverage AS (
   SELECT provider,
@@ -14,7 +14,8 @@ WITH latest AS (
     count(*) FILTER (WHERE has_plant AND ts >= now() - interval '10 minutes' AND ts <= now() + interval '5 minutes')::int AS fresh_plants,
     count(*) FILTER (WHERE has_plant AND ts IS NULL)::int AS plants_without_readings,
     count(*) FILTER (WHERE has_plant AND (ts < now() - interval '10 minutes' OR ts > now() + interval '5 minutes'))::int AS stale_plants,
-    max(ts) FILTER (WHERE ts <= now() + interval '5 minutes') AS latest_measurement_at
+    max(ts) FILTER (WHERE ts <= now() + interval '5 minutes') AS latest_record_at,
+    count(*) FILTER (WHERE has_plant AND timestamp_source = 'received')::int AS plants_with_reception_time
   FROM latest GROUP BY provider
 ), account_health AS (
   SELECT a.provider,
