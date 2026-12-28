@@ -24,7 +24,7 @@ import { useClarezaTheme } from "../theme/ThemeContext";
 import { FONTS } from "../theme/tokens";
 
 const ALERT_TYPES = [
-  { type: "grid_outage", label: "Falta de energia da Celesc" },
+  { type: "grid_outage", label: "Falta de energia da rede elétrica" },
   { type: "low_battery_backup", label: "Bateria baixa no backup" },
   { type: "no_communication", label: "Usina sem comunicação" },
   { type: "inverter_fault", label: "Atenção no inversor" },
@@ -40,6 +40,8 @@ export function ProfileScreen() {
     setThemeMode,
     economicMode,
     setEconomicMode,
+    alertsMuted,
+    setAlertsMuted,
     getPlantProperty,
     setPlantProperty,
     tariffBrl,
@@ -192,11 +194,16 @@ export function ProfileScreen() {
       </Card>
 
       <Card>
+        <Text style={{ fontSize: 16, color: palette.text, fontFamily: FONTS.extrabold }}>Monitoramento</Text>
+        <ListRow isFirst label="Modo de testes" subtitle="Oculta alertas neste dispositivo. Mantém coleta, status e histórico; não altera notificações push."
+          rightNode={<ToggleSwitch value={alertsMuted} onValueChange={setAlertsMuted} accessibilityLabel="Ocultar alertas no aplicativo"/>}/>
+      </Card>
+      <Card>
         <Text style={{ fontSize: 16, color: palette.text, fontFamily: FONTS.extrabold }}>
           Avisar quando
         </Text>
         <Text style={{ fontSize: 12.5, color: palette.sub, fontFamily: FONTS.regular }}>
-          Alertas urgentes de falta de energia da Celesc sempre tocam, mesmo à noite.
+          Alertas urgentes de falta de energia da rede elétrica sempre tocam, mesmo à noite.
         </Text>
         {ALERT_TYPES.map((item, idx) => (
           <ListRow
@@ -219,7 +226,7 @@ export function ProfileScreen() {
           Tarifa de energia (R$/kWh)
         </Text>
         <Text style={{ fontSize: 12.5, color: palette.sub, fontFamily: FONTS.regular }}>
-          Opcional: informe o valor do kWh da sua conta Celesc para calcular a economia estimada em reais.
+          Opcional: informe o valor do kWh da sua conta de energia para calcular a economia estimada em reais.
         </Text>
         <View style={styles.tariffRow}>
           <TextInput

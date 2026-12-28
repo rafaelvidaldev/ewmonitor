@@ -12,9 +12,9 @@ describe("formatAlertMessage — PT-BR customer-friendly texts", () => {
       data: { batterySoc: 78 },
     });
 
-    expect(msg.title).toBe("Sem energia da Celesc");
+    expect(msg.title).toBe("Sem energia da rede elétrica");
     expect(msg.body).toBe(
-      "Sem energia da Celesc. Sua casa está na bateria (78%)."
+      "Sem energia da rede elétrica. Sua casa está na bateria (78%)."
     );
   });
 
@@ -31,7 +31,7 @@ describe("formatAlertMessage — PT-BR customer-friendly texts", () => {
       { plantName: "Casa do João" }
     );
 
-    expect(msg.title).toBe("Energia da Celesc voltou");
+    expect(msg.title).toBe("Fornecimento da rede restabelecido");
     expect(msg.body).toContain("Casa do João");
   });
 

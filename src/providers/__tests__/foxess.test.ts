@@ -140,6 +140,25 @@ describe("FoxEssAdapter (signature, rate-limit backoff & unit conversion)", () =
     });
   });
 
+  it("rejects HTTP 200 with invalid or missing result instead of reporting success", async () => {
+    for (const response of [new Response("<html>erro</html>"), jsonResponse({}), jsonResponse({ errno: 0 })]) {
+      const adapter = new FoxEssAdapter({ credentials: { apiKey: "test-key" }, fetch: async () => response, maxRetries: 0 });
+      await expect(adapter.testConnection()).rejects.toThrow(/resposta sem confirmação/);
+    }
+  });
+
+  it("does not attribute missing timestamps, incorrect devices or empty measurements to a plant", async () => {
+    const plant = { providerPlantId: "FOX-1", name: "Test" };
+    for (const first of [
+      { deviceSN: "FOX-1", datas: [{ variable: "pvPower", value: 0, unit: "kW" }] },
+      { deviceSN: "FOX-2", time: "2026-12-10T15:00:00Z", datas: [{ variable: "pvPower", value: 0, unit: "kW" }] },
+      { deviceSN: "FOX-1", time: "2026-12-10T15:00:00Z", datas: [] },
+    ]) {
+      const adapter = new FoxEssAdapter({ credentials: { apiKey: "test-key" }, fetch: async () => jsonResponse({ errno: 0, result: [first] }), maxRetries: 0 });
+      await expect(adapter.fetchReadings([plant])).rejects.toThrow();
+    }
+  });
+
   it("backs off and retries on errno 40400 (rate limit)", async () => {
     const delays: number[] = [];
     let attempts = 0;

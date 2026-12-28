@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, UnauthorizedError } from "./lib/api";
 import { TvDashboard } from "./TvDashboard";
 import {
@@ -121,14 +121,15 @@ interface HealthSummary {
 }
 
 function formatKw(watts: string | number | null | undefined): string {
-  if (watts === null || watts === undefined) return "—";
+  if (watts === null || watts === undefined || watts === "") return "—";
   const n = Number(watts);
   if (!Number.isFinite(n)) return "—";
-  return `${(n / 1000).toFixed(2)} kW`;
+  return `${(n / 1000).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kW`;
 }
 
 function formatRelativeTime(iso: string | null): string {
   if (!iso || !Number.isFinite(new Date(iso).getTime())) return "sem leitura";
+  if (new Date(iso).getTime() > Date.now() + 5 * 60_000) return "horário inválido";
   const diffMin = Math.max(
     0,
     Math.round((Date.now() - new Date(iso).getTime()) / 60_000)
@@ -137,7 +138,7 @@ function formatRelativeTime(iso: string | null): string {
   if (diffMin < 60) return `há ${diffMin} min`;
   const hours = Math.floor(diffMin / 60);
   if (hours < 24) return `há ${hours}h`;
-  return `há ${Math.floor(hours / 24)}d`;
+  return `há ${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
 function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "last_ts" | "has_battery">) {
@@ -153,7 +154,7 @@ function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "las
     return {
       key: "backup",
       label: p.has_battery && p.work_mode === "backup" ? "Em backup" : "Sem rede",
-      sublabel: "Sem energia da Celesc",
+      sublabel: "Sem energia da rede elétrica",
       dotClass: "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)] animate-pulse",
       badgeClass: "bg-amber-500/12 text-amber-300 ring-1 ring-amber-500/30",
       priority: 0,
@@ -191,8 +192,8 @@ function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "las
   }
   return {
     key: "none",
-    label: "Aguardando",
-    sublabel: "Sem leitura",
+    label: "Estado desconhecido",
+    sublabel: "Leitura recente; estado não informado",
     dotClass: "bg-slate-600",
     badgeClass: "bg-slate-900 text-slate-400 ring-1 ring-white/10",
     priority: 4,
@@ -212,12 +213,24 @@ export function MonitoramentoModule() {
   const [userEmail, setUserEmail] = useState<string>("");
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
   const [logs, setLogs] = useState<IntegrationLog[]>([]);
-  const [plants, setPlants] = useState<PlantRow[]>([]);
-  const [alerts, setAlerts] = useState<AlertRow[]>([]);
+  const [rawPlants, setPlants] = useState<PlantRow[]>([]);
+  const [plantsState, setPlantsState] = useState<"loading" | "ready" | "error">("loading");
+  const [alertsReady, setAlertsReady] = useState(false);
+  const [alertsUnavailable, setAlertsUnavailable] = useState(false);
+  const [healthReady, setHealthReady] = useState(false);
+  const [alertsMuted, setAlertsMuted] = useState(() => localStorage.getItem("ew_alerts_muted") === "1");
+  const plants = useMemo(() => alertsMuted ? rawPlants.map(p => ({ ...p, open_alert_count: 0, has_critical_alert: false })) : rawPlants, [rawPlants, alertsMuted]);
+  const [refreshIssue, setRefreshIssue] = useState<string | null>(null);
+  const sessionRef = useRef(token);
+  sessionRef.current = token;
+  const inFlight = useRef<{ token: string; promise: Promise<void> } | null>(null);
+  const [rawAlerts, setAlerts] = useState<AlertRow[]>([]);
+  const alerts = useMemo(() => alertsMuted ? [] : rawAlerts, [rawAlerts, alertsMuted]);
   const [customers, setCustomers] = useState<CustomerItem[]>([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [customersError, setCustomersError] = useState<string | null>(null);
-  const [health, setHealth] = useState<HealthSummary | null>(null);
+  const [rawHealth, setHealth] = useState<HealthSummary | null>(null);
+  const health = useMemo(() => alertsMuted && rawHealth ? { ...rawHealth, regionalAlerts: [] } : rawHealth, [rawHealth, alertsMuted]);
   const [clockNow, setClockNow] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setClockNow(Date.now()), 30_000);
@@ -250,6 +263,7 @@ export function MonitoramentoModule() {
   const [brandFilter, setBrandFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [sortBy, setSortBy] = useState<SortKey>("priority");
+  const [advancedFilters, setAdvancedFilters] = useState(false);
   const [alertSeverityFilter, setAlertSeverityFilter] = useState("all");
 
   // New credential form
@@ -276,71 +290,67 @@ export function MonitoramentoModule() {
   const [intelbrasEmail, setIntelbrasEmail] = useState("");
   const [intelbrasPlus, setIntelbrasPlus] = useState("");
 
-  const loadAll = useCallback(async (authToken: string) => {
-    try {
-      const me = await apiFetch<{
-        email: string;
-        memberships: Array<{ tenant_id: string; role: string }>;
-      }>("/api/me", { token: authToken });
-      setUserEmail(me.email ?? "");
-      if (me.memberships?.[0]?.tenant_id) {
-        setTenantId(me.memberships[0].tenant_id);
-      }
-
-      const [plantsRes, alertsRes, paramsRes] = await Promise.all([
-        apiFetch<{ plants: PlantRow[] }>("/api/plants", { token: authToken }),
-        apiFetch<{ alerts: AlertRow[] }>("/api/alerts", { token: authToken }),
-        apiFetch<{ params: AlertParamsShape }>("/api/alert-params", {
-          token: authToken,
-        }),
-      ]);
-      setPlants(plantsRes.plants);
-      setAlerts(alertsRes.alerts);
-      setAlertParams(paramsRes.params);
-      setLastSyncedAt(new Date());
-
-      apiFetch<{ accounts: ProviderAccount[] }>("/api/integrations", {
-        token: authToken,
-      })
-        .then((r) => setAccounts(r.accounts))
-        .catch(() => setAccounts([]));
-
-      apiFetch<{ logs: IntegrationLog[] }>("/api/integrations/logs", {
-        token: authToken,
-      })
-        .then((r) => setLogs(r.logs))
-        .catch(() => setLogs([]));
-
-      setLoadingCustomers(true);
-      apiFetch<{ customers: CustomerItem[] }>("/api/customers", {
-        token: authToken,
-      })
-        .then((r) => {
-          setCustomers(r.customers ?? []);
-          setCustomersError(null);
-        })
-        .catch((err) => {
-          setCustomersError(
-            err instanceof Error
-              ? err.message
-              : "Falha ao carregar lista de clientes."
-          );
-        })
-        .finally(() => setLoadingCustomers(false));
-
-      apiFetch<HealthSummary>("/api/health-summary", { token: authToken })
-        .then((r) => setHealth(r))
-        .catch(() => setHealth(null));
-    } catch (err) {
+  const loadAll = useCallback((authToken: string): Promise<void> => {
+    if (inFlight.current?.token === authToken) return inFlight.current.promise;
+    const active = () => sessionRef.current === authToken;
+    const handleError = (err: unknown) => {
+      if (!active()) return;
       if (err instanceof UnauthorizedError) {
+        sessionRef.current = null;
         setToken(null);
         setAuthError(err.message);
-        return;
       }
-      setStatusMessage(
-        err instanceof Error ? err.message : "Erro ao carregar dados"
-      );
-    }
+    };
+    const request = async <T,>(path: string, success: (value: T) => void, failure?: (err: unknown) => void) => {
+      try {
+        const value = await apiFetch<T>(path, { token: authToken, signal: AbortSignal.timeout(25_000) });
+        if (active()) success(value);
+      } catch (err) {
+        handleError(err);
+        if (active()) failure?.(err);
+      }
+    };
+    // Principal telemetry is independent of alerts, configuration and customer lists.
+    // Each section publishes immediately when its own response arrives.
+    const primary = request<{ plants: PlantRow[] }>("/api/plants", r => {
+      setPlants(r.plants);
+      setPlantsState("ready");
+      setLastSyncedAt(new Date());
+      setRefreshIssue(null);
+    }, () => {
+      setPlantsState(previous => previous === "ready" ? "ready" : "error");
+      setRefreshIssue("Não foi possível atualizar as usinas. Os dados disponíveis foram preservados.");
+    });
+    const alertTask = request<{ alerts: AlertRow[] }>("/api/alerts", r => {
+      setAlerts(r.alerts);
+      setAlertsReady(true);
+      setAlertsUnavailable(false);
+    }, () => setAlertsUnavailable(true));
+    const healthTask = request<HealthSummary>("/api/health-summary", r => { setHealth(r); setHealthReady(true); }, () => setHealthReady(true));
+    const identity = request<{ email: string; memberships: Array<{ tenant_id: string; role: string }> }>("/api/me", me => {
+      setUserEmail(me.email ?? "");
+      setTenantId(me.memberships?.[0]?.tenant_id ?? "");
+    });
+    const promise = (async () => {
+      await primary;
+      if (!active()) return;
+      setLoadingCustomers(true);
+      await Promise.all([
+        alertTask, healthTask, identity,
+        request<{ params: AlertParamsShape }>("/api/alert-params", r => setAlertParams(r.params)),
+        request<{ accounts: ProviderAccount[] }>("/api/integrations", r => setAccounts(r.accounts)),
+        request<{ logs: IntegrationLog[] }>("/api/integrations/logs", r => setLogs(r.logs)),
+        request<{ customers: CustomerItem[] }>("/api/customers", r => {
+          setCustomers(r.customers ?? []);
+          setCustomersError(null);
+        }, err => setCustomersError(err instanceof Error ? err.message : "Falha ao carregar clientes."))
+          .finally(() => { if (active()) setLoadingCustomers(false); }),
+      ]);
+    })().finally(() => {
+      if (inFlight.current?.promise === promise) inFlight.current = null;
+    });
+    inFlight.current = { token: authToken, promise };
+    return promise;
   }, []);
 
   useEffect(() => {
@@ -464,6 +474,20 @@ export function MonitoramentoModule() {
         throw new Error("Não foi possível obter o token JWT do Neon Auth.");
       }
       localStorage.setItem("ew_token", res.token);
+      setPlants([]);
+      setAlerts([]);
+      setHealth(null);
+      setAccounts([]);
+      setLogs([]);
+      setCustomers([]);
+      setAlertParams(null);
+      setLastSyncedAt(null);
+      setRefreshIssue(null);
+      setPlantsState("loading");
+      setAlertsReady(false);
+      setAlertsUnavailable(false);
+      setHealthReady(false);
+      setSelectedPlantId(null);
       setToken(res.token);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Falha no login");
@@ -473,6 +497,7 @@ export function MonitoramentoModule() {
   function handleLogout() {
     void apiFetch("/auth/sign-out", { method: "POST" }).catch(() => undefined);
     localStorage.removeItem("ew_token");
+    sessionRef.current = null;
     setToken(null);
   }
 
@@ -504,7 +529,7 @@ export function MonitoramentoModule() {
             ? ` em ${(res.durationMs / 1000).toFixed(1)}s`
             : "";
         setStatusMessage(
-          `Coleta concluída${secs}: ${res.readingsUpserted} leituras atualizadas, ${res.alertsOpened} alerta(s) aberto(s)${
+          `Coleta concluída${secs}: ${res.readingsUpserted} leituras atualizadas${alertsMuted ? "" : `, ${res.alertsOpened} alerta(s) aberto(s)`}${
             res.errors.length > 0 ? ` (${res.errors.length} erro(s))` : ""
           }.`
         );
@@ -518,7 +543,7 @@ export function MonitoramentoModule() {
       }
       setStatusMessage(
         controller.signal.aborted
-          ? "A coleta atingiu o limite de 55s nesta requisição; o servidor continuará concluindo em segundo plano."
+          ? "A solicitação excedeu o limite de espera. Consulte o horário da última coleta e o histórico de integrações."
           : err instanceof Error
             ? err.message
             : "Erro na coleta"
@@ -655,10 +680,13 @@ export function MonitoramentoModule() {
     let backup = 0;
     let fault = 0;
     let offline = 0;
+    let unknown = 0;
     let totalPvW = 0;
     let maxPvW = 1;
     let totalTodayKwh = 0;
     let generatingCount = 0;
+    let freshPvCount = 0;
+    let dailyCount = 0;
     let plantsWithAlerts = 0;
 
     for (const p of plants) {
@@ -666,20 +694,23 @@ export function MonitoramentoModule() {
       if (st === "normal") online += 1;
       else if (st === "backup") backup += 1;
       else if (st === "fault") fault += 1;
-      else offline += 1;
+      else if (st === "offline") offline += 1;
+      else unknown += 1;
 
       if ((p.open_alert_count ?? 0) > 0) {
         plantsWithAlerts += 1;
       }
 
       const pv = Number(p.pv_w ?? 0);
-      if (st !== "offline" && st !== "none" && Number.isFinite(pv) && pv > 0) {
+      if (st !== "offline" && p.pv_w !== null && p.pv_w !== "" && Number.isFinite(pv) && pv >= 0) {
         totalPvW += pv;
-        generatingCount += 1;
+        freshPvCount += 1;
+        if (pv > 0) generatingCount += 1;
         if (pv > maxPvW) maxPvW = pv;
       }
       const kwh = Number(p.today_kwh ?? 0);
-      if (Number.isFinite(kwh) && kwh > 0) {
+      if (p.today_kwh !== null && p.today_kwh !== "" && Number.isFinite(kwh) && kwh >= 0) {
+        dailyCount += 1;
         totalTodayKwh += kwh;
       }
     }
@@ -692,12 +723,14 @@ export function MonitoramentoModule() {
       online,
       backup,
       fault,
-      offline,
+      offline, unknown,
       plantsWithAlerts,
       totalPvKw: totalPvW / 1000,
       maxPvW,
       totalTodayKwh,
       generatingCount,
+      freshPvCount,
+      dailyCount,
       openAlertsCount: openAlerts.length,
       highAlertsCount: highAlerts.length,
     };
@@ -718,7 +751,7 @@ export function MonitoramentoModule() {
           : statusFilter === "alerts"
             ? (p.open_alert_count ?? 0) > 0
             : statusFilter === "offline"
-              ? st === "offline" || st === "none"
+              ? st === "offline"
               : st === statusFilter);
       return matchesText && matchesBrand && matchesStatus;
     });
@@ -837,6 +870,7 @@ export function MonitoramentoModule() {
     );
   }
 
+  const plantsReady = plantsState === "ready";
   const onlinePct =
     kpis.total > 0 ? Math.round((kpis.online / kpis.total) * 100) : 0;
   const backupPct =
@@ -844,11 +878,12 @@ export function MonitoramentoModule() {
   const faultPct =
     kpis.total > 0 ? Math.round((kpis.fault / kpis.total) * 100) : 0;
 
-  if (tvMode) {
+  if (tvMode && plantsState === "ready") {
     return (
       <TvDashboard
         plants={plants}
         alerts={alerts}
+        alertsMuted={alertsMuted}
         lastSyncedAt={lastSyncedAt}
         onRefresh={() => loadAll(token)}
         onCollectNow={handleCollectNow}
@@ -866,8 +901,8 @@ export function MonitoramentoModule() {
   return (
     <div className="min-h-screen flex flex-col ew-bg-solar text-slate-100">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#070B14]/75 backdrop-blur-xl">
-        <div className="w-full px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <header className="relative md:sticky md:top-0 z-30 border-b border-white/[0.08] bg-[#070B14]/75 backdrop-blur-xl">
+        <div className="ew-header-row w-full px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-4">
             <img
               src="/logos/logo-dark.png"
@@ -891,7 +926,7 @@ export function MonitoramentoModule() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-sm">
+          <div className="ew-header-actions flex flex-wrap items-center gap-2 text-sm">
             <button
               type="button"
               onClick={() => {
@@ -916,6 +951,7 @@ export function MonitoramentoModule() {
               {autoCollectEnabled ? "Auto 5m" : "Auto off"}
             </button>
             {(() => {
+              if (!healthReady) return <span className="text-xs text-slate-400">Verificando coleta…</span>;
               const ts = health?.lastCollectionAt
                 ? new Date(health.lastCollectionAt).getTime()
                 : null;
@@ -934,7 +970,7 @@ export function MonitoramentoModule() {
                   className={`inline-flex items-center px-3 py-2 rounded-xl border text-xs font-semibold tabular-nums ${cls}`}
                 >
                   {level === "bad" ? "⚠ Coleta parada há " : "Última coleta há "}
-                  {ageMin < 60 ? `${ageMin} min` : `${Math.floor(ageMin / 60)}h${String(ageMin % 60).padStart(2, "0")}`}
+                  {ageMin < 1 ? "menos de 1 min" : ageMin < 60 ? `${ageMin} min` : `${Math.floor(ageMin / 60)}h${String(ageMin % 60).padStart(2, "0")}`}
                 </span>
               );
             })()}
@@ -957,8 +993,8 @@ export function MonitoramentoModule() {
               <span className={collecting ? "animate-spin" : ""}>↻</span>
               {collecting ? "Coletando..." : "Coletar agora"}
             </button>
-            <div className="hidden md:flex items-center gap-2 pl-2 border-l border-white/[0.08]">
-              <span className="text-xs text-slate-400">{userEmail}</span>
+            <div className="flex items-center gap-2 lg:pl-2 lg:border-l border-white/[0.08]">
+              <span className="hidden xl:inline text-xs text-slate-400">{userEmail}</span>
               <button
                 onClick={handleLogout}
                 className="px-3 py-1.5 text-xs rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.06] transition"
@@ -973,18 +1009,19 @@ export function MonitoramentoModule() {
         <div className="w-full px-4 sm:px-6 flex gap-1 overflow-x-auto">
           {(
             [
-              ["usinas", "Usinas", kpis.total],
-              ["alertas", "Alertas", kpis.openAlertsCount],
-              ["saude", "Saúde", (health?.offlinePlants.length ?? 0) + (health?.erroredAccounts.length ?? 0)],
-              ["integracoes", "Integrações", accounts.length],
-              ["clientes", "Clientes do App", customers.length],
-              ["parametros", "Parâmetros", null],
+              ["usinas", "Usinas", plantsReady ? kpis.total : null],
+              ["alertas", alertsMuted ? "Alertas ocultos" : "Alertas", alertsReady && !alertsMuted ? kpis.openAlertsCount : null],
+              ["saude", "Saúde", health ? health.offlinePlants.length + health.erroredAccounts.length : null],
+              ["integracoes", "Integrações", accounts.length || null],
+              ["clientes", "Clientes do App", customers.length || null],
+              ["parametros", "Configurações", null],
             ] as Array<[TabId, string, number | null]>
           ).map(([id, label, badge]) => {
             const active = tab === id;
             return (
               <button
                 key={id}
+                aria-current={active ? "page" : undefined}
                 onClick={() => {
                   setSelectedPlantId(null);
                   setTab(id);
@@ -1033,7 +1070,7 @@ export function MonitoramentoModule() {
         </div>
       )}
 
-      <main className="flex-1 w-full px-4 sm:px-6 py-5 space-y-5">
+      <main className="flex-1 w-full min-w-0 max-w-[1800px] mx-auto px-3 sm:px-6 py-5 space-y-5">
         {selectedPlantId ? (
           loadingDetail && !plantDetail ? (
             <div className="rounded-2xl bg-[#0F172A]/85 border border-white/[0.07] p-12 text-center text-sm text-slate-400">
@@ -1042,6 +1079,7 @@ export function MonitoramentoModule() {
           ) : plantDetail ? (
             <PlantDetailView
               detail={plantDetail}
+              alertsMuted={alertsMuted}
               token={token}
               range={detailRange}
               onRangeChange={(r) => setDetailRange(r)}
@@ -1066,9 +1104,16 @@ export function MonitoramentoModule() {
         ) : (
           <>
         {tab === "usinas" && (
-          <section className="space-y-6">
+          <section className="space-y-4 ew-enter" aria-label="Visão geral das usinas">
+            <div className="flex flex-wrap justify-between items-end gap-2">
+              <div><p className="text-xs font-semibold text-emerald-300 uppercase tracking-widest">Monitoramento</p>
+                <h1 className="text-2xl sm:text-xl sm:text-3xl font-bold tracking-tight">Visão geral</h1></div>
+              <span className="text-xs text-slate-300">{plantsReady ? `${kpis.total} usinas cadastradas` : "Carregando usinas…"}</span>
+            </div>
+            {alertsMuted && <div className="rounded-xl bg-sky-950/50 border border-sky-700/40 p-3 text-xs text-sky-200 flex justify-between gap-3 items-center"><span>Modo de testes: alertas ocultos. A coleta e o histórico continuam ativos.</span><button className="underline shrink-0" onClick={() => setTab("parametros")}>Configurar</button></div>}
+            {refreshIssue && <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200 flex flex-wrap justify-between gap-2"><span>{refreshIssue}</span><button className="font-semibold underline" onClick={() => void loadAll(token)}>Tentar novamente</button></div>}
             {/* Attention Banner (only shown when there are plants in backup, fault, or with active alerts) */}
-            {(kpis.backup > 0 || kpis.fault > 0 || kpis.plantsWithAlerts > 0) && (
+            {plantsReady && !alertsMuted && (kpis.backup > 0 || kpis.fault > 0 || kpis.plantsWithAlerts > 0) && (
               <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <span className="h-3 w-3 rounded-full bg-amber-400 animate-pulse" />
@@ -1077,7 +1122,7 @@ export function MonitoramentoModule() {
                       Atenção imediata:{" "}
                       {[
                         kpis.backup > 0
-                          ? `${kpis.backup} usina(s) sem rede da Celesc`
+                          ? `${kpis.backup} usina(s) sem rede de distribuição`
                           : null,
                         kpis.fault > 0 ? `${kpis.fault} com falha` : null,
                         kpis.plantsWithAlerts > 0
@@ -1102,31 +1147,31 @@ export function MonitoramentoModule() {
             )}
 
             {/* Primary Clarity KPI Grid (4 clean cards) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className={`grid grid-cols-2 ${alertsMuted ? "lg:grid-cols-3" : "lg:grid-cols-4"} gap-2.5 sm:gap-4`}>
               {/* Card 1: Live Solar Power */}
-              <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 flex flex-col justify-between">
-                <div className="flex items-center justify-between">
+              <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-3 sm:p-5 flex flex-col justify-between min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="text-xs font-medium text-slate-400">
-                    Potência Solar Agora
+                    Potência solar
                   </span>
                   <span className="text-xs text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded-full">
-                    Ao vivo
+                    Última leitura
                   </span>
                 </div>
                 <div className="mt-3 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-3xl font-bold tracking-tight text-white">
-                    {kpis.totalPvKw.toFixed(1)}
+                  <span className="text-xl sm:text-3xl font-bold tracking-tight text-white">
+                    {!plantsReady || !kpis.freshPvCount ? "—" : kpis.totalPvKw.toLocaleString("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 })}
                   </span>
                   <span className="text-sm font-medium text-sky-400">kW</span>
                 </div>
                 <p className="mt-2 text-xs text-slate-400 tabular-nums">
-                  {kpis.generatingCount} de {kpis.total} usinas gerando agora
+                  {plantsReady ? `${kpis.freshPvCount} de ${kpis.total} com potência atualizada` : "Consultando leituras…"}
                 </p>
               </div>
 
               {/* Card 2: Today Generation */}
-              <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 flex flex-col justify-between">
-                <div className="flex items-center justify-between">
+              <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-3 sm:p-5 flex flex-col justify-between min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="text-xs font-medium text-slate-400">
                     Energia Gerada Hoje
                   </span>
@@ -1135,34 +1180,34 @@ export function MonitoramentoModule() {
                   </span>
                 </div>
                 <div className="mt-3 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-3xl font-bold tracking-tight text-white">
-                    {kpis.totalTodayKwh.toFixed(1)}
+                  <span className="text-xl sm:text-3xl font-bold tracking-tight text-white">
+                    {plantsReady && kpis.dailyCount > 0 ? kpis.totalTodayKwh.toLocaleString("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 }) : "—"}
                   </span>
                   <span className="text-sm font-medium text-emerald-400">
                     kWh
                   </span>
                 </div>
                 <p className="mt-2 text-xs text-slate-400">
-                  Soma diária de todas as usinas ativas
+                  {plantsReady ? `${kpis.dailyCount} de ${kpis.total} com dados de hoje` : "Aguardando total diário…"}
                 </p>
               </div>
 
               {/* Card 3: Plants Status Bar */}
-              <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-5 flex flex-col justify-between">
-                <div className="flex items-center justify-between">
+              <div className="rounded-2xl bg-[#0F172A] border border-white/[0.07] p-3 sm:p-5 flex flex-col justify-between min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="text-xs font-medium text-slate-400">
                     Status das Usinas
                   </span>
                   <span className="text-xs font-semibold text-emerald-400 tabular-nums">
-                    {onlinePct}% online
+                    {plantsReady && kpis.total > 0 ? `${onlinePct}% online` : "—"}
                   </span>
                 </div>
                 <div className="mt-3 flex items-baseline gap-3 tabular-nums">
-                  <span className="text-3xl font-bold tracking-tight text-white">
-                    {kpis.online}
+                  <span className="text-xl sm:text-3xl font-bold tracking-tight text-white">
+                    {plantsReady ? kpis.online : "—"}
                   </span>
                   <span className="text-xs text-slate-400">
-                    online • {kpis.offline} sem sinal
+                    {plantsReady ? `online · ${kpis.offline} sem dados atuais${kpis.unknown ? ` · ${kpis.unknown} sem estado` : ""}` : "Carregando…"}
                   </span>
                 </div>
                 <div className="mt-3 h-2 w-full rounded-full bg-slate-800 overflow-hidden flex">
@@ -1182,10 +1227,11 @@ export function MonitoramentoModule() {
               </div>
 
               {/* Card 4: Open Alerts */}
-              <button
+              {!alertsMuted && <button
                 type="button"
                 onClick={() => setTab("alertas")}
-                className="text-left rounded-2xl bg-[#0F172A] hover:bg-[#131D35] border border-white/[0.07] p-5 flex flex-col justify-between transition"
+                disabled={alertsMuted}
+                className="text-left rounded-2xl bg-[#0F172A] hover:bg-[#131D35] border border-white/[0.07] p-3 sm:p-5 flex flex-col justify-between min-w-0 transition"
               >
                 <div className="flex items-center justify-between w-full">
                   <span className="text-xs font-medium text-slate-400">
@@ -1201,30 +1247,28 @@ export function MonitoramentoModule() {
                 </div>
                 <div className="mt-3 flex items-baseline gap-2 tabular-nums">
                   <span
-                    className={`text-3xl font-bold tracking-tight ${
+                    className={`text-xl sm:text-3xl font-bold tracking-tight ${
                       kpis.openAlertsCount > 0
                         ? "text-amber-300"
                         : "text-emerald-400"
                     }`}
                   >
-                    {kpis.openAlertsCount}
+                    {alertsMuted ? "—" : alertsReady ? kpis.openAlertsCount : "—"}
                   </span>
                   <span className="text-xs text-slate-400">
-                    {kpis.openAlertsCount === 0
-                      ? "Tudo tranquilo"
-                      : "pendentes"}
+                    {alertsMuted ? "Ocultos" : alertsUnavailable ? "Indisponíveis" : !alertsReady ? "Carregando…" : kpis.openAlertsCount === 0 ? "Sem alertas" : "pendentes"}
                   </span>
                 </div>
                 <p className="mt-2 text-xs text-slate-400">
-                  Backup Celesc, bateria baixa e quedas
+                  {alertsMuted ? "Modo de testes" : "Ocorrências de monitoramento"}
                 </p>
-              </button>
+              </button>}
             </div>
 
             {/* Filter & Sort Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               {/* Quick Status Pills */}
-              <div className="flex flex-wrap items-center gap-1.5 bg-[#0F172A] p-1 rounded-xl border border-white/[0.07]">
+              <div className="flex md:flex-wrap items-center gap-1.5 bg-[#0F172A] p-1 rounded-xl border border-white/[0.07] max-w-full overflow-x-auto">
                 {(
                   [
                     ["all", "Todas", kpis.total],
@@ -1233,12 +1277,14 @@ export function MonitoramentoModule() {
                     ["backup", "Sem rede", kpis.backup],
                     ["offline", "Sem sinal", kpis.offline],
                     ["fault", "Falha", kpis.fault],
+                    ...(kpis.unknown > 0 ? [["none", "Sem estado", kpis.unknown]] : []),
                   ] as Array<[string, string, number]>
-                ).map(([key, label, count]) => (
+                ).filter(([key]) => !alertsMuted || key !== "alerts").map(([key, label, count]) => (
                   <button
                     key={key}
+                    aria-pressed={statusFilter === key}
                     onClick={() => setStatusFilter(key)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 whitespace-nowrap ${
                       statusFilter === key
                         ? "bg-white/[0.1] text-white shadow-sm"
                         : "text-slate-400 hover:text-slate-200"
@@ -1252,21 +1298,25 @@ export function MonitoramentoModule() {
                           : "opacity-70"
                       }`}
                     >
-                      {count}
+                      {plantsReady ? count : "—"}
                     </span>
                   </button>
                 ))}
               </div>
 
               {/* Search + Brand + Sort + View Toggle */}
-              <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[260px]">
+              <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-0 w-full sm:min-w-[260px]">
                 <input
+                  aria-label="Buscar usina ou cidade"
                   placeholder="Buscar usina ou cidade..."
                   value={plantSearch}
                   onChange={(e) => setPlantSearch(e.target.value)}
                   className="rounded-xl bg-[#0F172A] border border-white/[0.08] focus:border-emerald-400/60 focus:outline-none px-3.5 py-2 text-sm text-white placeholder:text-slate-500 w-full sm:w-64 transition"
                 />
+                <button type="button" aria-expanded={advancedFilters} className="md:hidden px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold" onClick={() => setAdvancedFilters(v => !v)}>{advancedFilters ? "Menos filtros" : "Mais filtros"}{brandFilter !== "all" || sortBy !== "priority" ? " •" : ""}</button>
+                <div className={`${advancedFilters ? "flex" : "hidden"} md:flex flex-wrap items-center justify-end gap-2`}>
                 <select
+                  aria-label="Filtrar por fabricante"
                   value={brandFilter}
                   onChange={(e) => setBrandFilter(e.target.value)}
                   className="rounded-xl bg-[#0F172A] border border-white/[0.08] px-3 py-2 text-xs text-slate-200"
@@ -1278,6 +1328,7 @@ export function MonitoramentoModule() {
                   <option value="huawei">Huawei</option>
                 </select>
                 <select
+                  aria-label="Ordenar usinas"
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortKey)}
                   className="rounded-xl bg-[#0F172A] border border-white/[0.08] px-3 py-2 text-xs text-slate-200"
@@ -1310,19 +1361,21 @@ export function MonitoramentoModule() {
                   >
                     Tabela
                   </button>
-                </div>
+                </div></div>
               </div>
             </div>
 
-            {viewMode === "grid" ? (
+            <div className="flex items-center justify-between gap-2"><h2 className="font-semibold text-base">Usinas</h2><span className="text-xs text-slate-400">{plantsReady ? `${filteredPlants.length} de ${plants.length}` : "Aguardando dados"}</span></div>
+            {!plantsReady ? (
+              plantsState === "error" ? <div className="rounded-xl border border-white/10 p-8 text-center text-sm text-slate-300">Não foi possível carregar as usinas. Use “Tentar novamente”.</div> :
+              <div role="status" aria-label="Carregando usinas" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {[0,1,2,3].map(i => <div key={i} className="ew-skeleton rounded-2xl border border-white/10 bg-slate-900 p-4 h-36"><div className="h-4 w-3/5 rounded bg-slate-700"/><div className="h-8 mt-5 w-2/5 rounded bg-slate-800"/><div className="h-3 mt-5 w-4/5 rounded bg-slate-800"/></div>)}
+              </div>
+            ) : viewMode === "grid" ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3.5">
                 {filteredPlants.map((p) => {
                   const st = getPlantStatusMeta(p);
                   const pvNum = st.key === "offline" ? 0 : Number(p.pv_w ?? 0);
-                  const pvPct =
-                    pvNum > 0
-                      ? Math.max(4, Math.round((pvNum / kpis.maxPvW) * 100))
-                      : 0;
                   const openAlertsCount = p.open_alert_count ?? 0;
                   const hasIssue =
                     openAlertsCount > 0 ||
@@ -1344,7 +1397,7 @@ export function MonitoramentoModule() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-semibold text-sm text-white truncate">
+                          <div className="font-semibold text-sm text-white break-words line-clamp-2">
                             {p.name}
                           </div>
                           <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5 truncate">
@@ -1377,38 +1430,33 @@ export function MonitoramentoModule() {
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2 tabular-nums">
-                        <div className="rounded-xl bg-[#070B14]/70 px-3 py-2">
-                          <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
+                      <div className="grid grid-cols-2 gap-1 tabular-nums border-y border-white/10 py-3">
+                        <div className="min-w-0 px-1 py-1">
+                          <span className="text-[11px] font-medium text-slate-400 block">
                             Potência
                           </span>
                           <span
-                            className={`text-base font-bold ${
+                            className={`text-lg font-bold ${
                               pvNum > 0 ? "text-sky-300" : "text-slate-500"
                             }`}
                           >
                             {st.key === "offline" ? "—" : formatKw(p.pv_w)}
                           </span>
                         </div>
-                        <div className="rounded-xl bg-[#070B14]/70 px-3 py-2">
-                          <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
+                        <div className="min-w-0 px-1 py-1">
+                          <span className="text-[11px] font-medium text-slate-400 block">
                             Hoje
                           </span>
-                          <span className="text-base font-bold text-emerald-300">
+                          <span className="text-lg font-bold text-emerald-300">
                             {p.today_kwh
-                              ? `${Number(p.today_kwh).toFixed(1)} kWh`
+                              ? `${Number(p.today_kwh).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kWh`
                               : "—"}
                           </span>
                         </div>
                       </div>
 
                       <div className="space-y-2">
-                        <div className="h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400"
-                            style={{ width: `${pvPct}%` }}
-                          />
-                        </div>
+
                         <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
                           <div className="flex items-center gap-1.5">
                             {openAlertsCount > 0 ? (
@@ -1429,13 +1477,13 @@ export function MonitoramentoModule() {
                                   : "Sem alertas"}
                               </span>
                             )}
-                            {st.key !== "offline" && p.battery_soc && (
+                            {st.key !== "offline" && p.has_battery && p.battery_soc && (
                               <span className="text-sky-300">
                                 🔋 {Math.round(Number(p.battery_soc))}%
                               </span>
                             )}
                           </div>
-                          <span>{formatRelativeTime(p.last_ts)}</span>
+                          <span title="Idade da última leitura">Leitura {formatRelativeTime(p.last_ts)}</span>
                         </div>
                       </div>
                     </button>
@@ -1481,9 +1529,7 @@ export function MonitoramentoModule() {
                           className="hover:bg-white/[0.03] cursor-pointer transition group"
                         >
                           <td className="py-3 px-4">
-                            <div className="font-semibold text-slate-100 group-hover:text-white">
-                              {p.name}
-                            </div>
+                            <button type="button" className="font-semibold text-slate-100 group-hover:text-white text-left underline-offset-4 hover:underline" onClick={() => setSelectedPlantId(p.id)}>{p.name}</button>
                             <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
                               <span className="capitalize">
                                 {p.provider ?? "—"}
@@ -1557,7 +1603,7 @@ export function MonitoramentoModule() {
                           <td className="py-3 px-4 tabular-nums">
                             <div className="font-medium text-emerald-300">
                               {p.today_kwh
-                                ? `${Number(p.today_kwh).toFixed(1)} kWh`
+                                ? `${Number(p.today_kwh).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kWh`
                                 : "—"}
                             </div>
                             {p.month_kwh && (
@@ -1574,7 +1620,7 @@ export function MonitoramentoModule() {
                                   ? `${Number(p.grid_voltage_v).toFixed(0)} V`
                                   : "—"}
                               </span>
-                              {st.key !== "offline" && p.battery_soc && (
+                              {st.key !== "offline" && p.has_battery && p.battery_soc && (
                                 <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-300 font-medium">
                                   🔋 {Math.round(Number(p.battery_soc))}%
                                 </span>
@@ -1975,7 +2021,8 @@ export function MonitoramentoModule() {
           </section>
         )}
 
-        {tab === "alertas" && (
+        {tab === "alertas" && alertsMuted && <section className="rounded-2xl border border-sky-600/30 bg-sky-950/40 p-6 text-sm"><h2 className="font-bold">Alertas ocultos no modo de testes</h2><p className="mt-1 text-slate-300">A coleta e os registros continuam ativos.</p><button className="mt-3 underline text-sky-300" onClick={() => setTab("parametros")}>Abrir configurações</button></section>}
+        {tab === "alertas" && !alertsMuted && (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -2132,7 +2179,8 @@ export function MonitoramentoModule() {
                   </div>
                 );
               })}
-              {filteredAlerts.length === 0 && (
+              {(!alertsReady || alertsUnavailable) && <div role="status" className="rounded-xl bg-slate-900 p-4 text-slate-300">{alertsUnavailable ? "Não foi possível atualizar os alertas." : "Carregando alertas…"}</div>}
+              {alertsReady && !alertsUnavailable && filteredAlerts.length === 0 && (
                 <div className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-10 text-center">
                   <p className="text-sm font-medium text-emerald-300">
                     Nenhum alerta encontrado
@@ -2220,13 +2268,18 @@ export function MonitoramentoModule() {
         )}
 
         {tab === "parametros" && (
-          <ParamsPanel
+          <div className="space-y-4"><section className="rounded-2xl bg-slate-900 border border-white/10 p-4 flex flex-wrap justify-between items-center gap-3">
+            <div><h2 className="font-semibold">Modo de testes</h2><p className="text-sm text-slate-400">Oculta alertas e contadores neste navegador; preserva status, coleta e histórico.</p></div>
+            <button type="button" role="switch" aria-checked={alertsMuted} onClick={() => {
+              const next = !alertsMuted; setAlertsMuted(next); localStorage.setItem("ew_alerts_muted", next ? "1" : "0"); setStatusFilter("all");
+            }} className={`px-4 py-3 rounded-xl font-semibold text-sm ${alertsMuted ? "bg-sky-400 text-slate-950" : "bg-white/10 text-slate-200"}`}>{alertsMuted ? "Alertas ocultos" : "Ocultar alertas"}</button>
+          </section><ParamsPanel
             token={token}
             tenantId={tenantId}
             initialParams={alertParams}
             onSaved={(next) => setAlertParams(next)}
             onStatus={(msg) => setStatusMessage(msg)}
-          />
+          /></div>
         )}
           </>
         )}

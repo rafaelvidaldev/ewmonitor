@@ -22,6 +22,7 @@ const PREFS_KEY = "ew_clareza3d_prefs_v1";
 interface PersistedPrefs {
   themeMode: ThemePreference;
   economicMode: boolean;
+  alertsMuted: boolean;
   propertyByPlant: Record<string, PropertyKind>;
   tariffBrl: number | null;
 }
@@ -29,6 +30,7 @@ interface PersistedPrefs {
 const DEFAULT_PREFS: PersistedPrefs = {
   themeMode: "light",
   economicMode: false,
+  alertsMuted: false,
   propertyByPlant: {},
   tariffBrl: null,
 };
@@ -68,7 +70,9 @@ interface ClarezaContextValue {
   palette: ThemePalette;
   statusColors: Record<"ok" | "warn" | "alert" | "info", StatusColors>;
   economicMode: boolean;
+  alertsMuted: boolean;
   setEconomicMode: (v: boolean) => void;
+  setAlertsMuted: (v: boolean) => void;
   reduceMotion: boolean;
   getPlantProperty: (plantId: string) => PropertyKind;
   setPlantProperty: (plantId: string, prop: PropertyKind) => void;
@@ -85,7 +89,9 @@ const ClarezaContext = createContext<ClarezaContextValue>({
   palette: LIGHT_PALETTE,
   statusColors: STATUS_COLORS.light,
   economicMode: false,
+  alertsMuted: false,
   setEconomicMode: () => {},
+  setAlertsMuted: () => {},
   reduceMotion: false,
   getPlantProperty: () => "casa",
   setPlantProperty: () => {},
@@ -142,6 +148,10 @@ export function ClarezaThemeProvider({ children }: { children: React.ReactNode }
     [updatePrefs]
   );
 
+  const setAlertsMuted = useCallback((alertsMuted: boolean) => {
+    updatePrefs(p => ({ ...p, alertsMuted }));
+  }, [updatePrefs]);
+
   const getPlantProperty = useCallback(
     (plantId: string): PropertyKind => prefs.propertyByPlant[plantId] ?? "casa",
     [prefs.propertyByPlant]
@@ -182,6 +192,8 @@ export function ClarezaThemeProvider({ children }: { children: React.ReactNode }
         palette,
         statusColors,
         economicMode: prefs.economicMode,
+        alertsMuted: prefs.alertsMuted,
+        setAlertsMuted,
         setEconomicMode,
         reduceMotion,
         getPlantProperty,

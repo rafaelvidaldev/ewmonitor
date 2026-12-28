@@ -31,6 +31,7 @@ export interface TvAlertRow {
 interface TvDashboardProps {
   plants: TvPlantRow[];
   alerts: TvAlertRow[];
+  alertsMuted?: boolean;
   lastSyncedAt: Date | null;
   onRefresh: () => Promise<void>;
   onCollectNow: () => Promise<void>;
@@ -53,7 +54,7 @@ function getTvStatus(p: TvPlantRow) {
     return {
       key: "backup",
       label: p.has_battery && p.work_mode === "backup" ? "EM BACKUP" : "SEM REDE",
-      sub: "Sem energia da Celesc",
+      sub: "Sem energia da rede elétrica",
       cardBorder: "border-amber-400/70 bg-amber-500/10",
       dot: "bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.9)] animate-pulse",
       badge: "bg-amber-500/20 text-amber-200",
@@ -96,6 +97,7 @@ function getTvStatus(p: TvPlantRow) {
 export function TvDashboard({
   plants,
   alerts,
+  alertsMuted = false,
   lastSyncedAt,
   onRefresh,
   onCollectNow,
@@ -176,6 +178,9 @@ export function TvDashboard({
     let totalTodayKwh = 0;
     let totalMonthKwh = 0;
     let generating = 0;
+    let powerCount = 0;
+    let dailyCount = 0;
+    let monthCount = 0;
 
     for (const p of plants) {
       const st = getTvStatus(p).key;
@@ -185,16 +190,17 @@ export function TvDashboard({
       else offline += 1;
 
       const pv = Number(p.pv_w ?? 0);
-      if (st !== "offline" && Number.isFinite(pv) && pv > 0) {
+      if (st !== "offline" && p.pv_w !== null && p.pv_w !== "" && Number.isFinite(pv) && pv >= 0) {
         totalPvW += pv;
-        generating += 1;
+        powerCount += 1;
+        if (pv > 0) generating += 1;
         if (pv > maxPvW) maxPvW = pv;
       }
       const d = Number(p.today_kwh ?? 0);
-      if (Number.isFinite(d) && d > 0) totalTodayKwh += d;
+      if (p.today_kwh !== null && p.today_kwh !== "" && Number.isFinite(d) && d >= 0) { dailyCount++; totalTodayKwh += d; }
 
       const m = Number(p.month_kwh ?? 0);
-      if (Number.isFinite(m) && m > 0) totalMonthKwh += m;
+      if (p.month_kwh !== null && p.month_kwh !== undefined && p.month_kwh !== "" && Number.isFinite(m) && m >= 0) { monthCount++; totalMonthKwh += m; }
     }
 
     const criticalPlants = sortedPlants.filter((p) => {
@@ -214,6 +220,7 @@ export function TvDashboard({
       totalTodayKwh,
       totalMonthMwh: totalMonthKwh / 1000,
       generating,
+      powerCount, dailyCount, monthCount,
       criticalPlants,
       openAlertsCount: openAlerts.length,
     };
@@ -280,7 +287,7 @@ export function TvDashboard({
       </header>
 
       {/* Critical Alert Strip (Backup / Fault) */}
-      {stats.criticalPlants.length > 0 && (
+      {!alertsMuted && stats.criticalPlants.length > 0 && (
         <div className="mt-5 rounded-2xl bg-amber-500/15 border-2 border-amber-400/70 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <span className="h-4 w-4 rounded-full bg-amber-400 animate-ping" />
@@ -318,12 +325,12 @@ export function TvDashboard({
           </p>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-5xl lg:text-6xl font-extrabold tracking-tight text-sky-400">
-              {stats.totalPvKw.toFixed(1)}
+              {stats.powerCount ? stats.totalPvKw.toFixed(1) : "—"}
             </span>
             <span className="text-2xl font-bold text-sky-300/80">kW</span>
           </div>
           <p className="mt-2 text-sm text-slate-400">
-            {stats.generating} de {stats.total} usinas gerando
+            {stats.powerCount} de {stats.total} usinas com potência atualizada
           </p>
         </div>
 
@@ -333,7 +340,7 @@ export function TvDashboard({
           </p>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-5xl lg:text-6xl font-extrabold tracking-tight text-emerald-400">
-              {stats.totalTodayKwh.toFixed(0)}
+              {stats.dailyCount ? stats.totalTodayKwh.toFixed(0) : "—"}
             </span>
             <span className="text-2xl font-bold text-emerald-300/80">kWh</span>
           </div>
@@ -348,7 +355,7 @@ export function TvDashboard({
           </p>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-5xl lg:text-6xl font-extrabold tracking-tight text-white">
-              {stats.totalMonthMwh.toFixed(2)}
+              {stats.monthCount ? stats.totalMonthMwh.toFixed(2) : "—"}
             </span>
             <span className="text-2xl font-bold text-slate-400">MWh</span>
           </div>
@@ -438,7 +445,7 @@ export function TvDashboard({
                     <span className="text-3xl font-extrabold text-sky-300">
                       {st.key === "offline" || p.pv_w === null ? "—" : `${pvKw.toFixed(2)} kW`}
                     </span>
-                    {st.key !== "offline" && p.battery_soc && (
+                    {st.key !== "offline" && p.has_battery && p.battery_soc && (
                       <span className="text-sm font-bold text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-lg">
                         🔋 {Math.round(Number(p.battery_soc))}%
                       </span>

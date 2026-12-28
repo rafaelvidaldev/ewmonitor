@@ -49,10 +49,10 @@ export function explainAlert(alert: ExplainableAlert): AlertExplanation {
         title: `Queda regional — ${city}`,
         summary:
           count !== null
-            ? `${count} usinas em ${city} ficaram sem comunicação ou entraram em modo backup (bateria) dentro da mesma janela de ${win} minutos, indicando possível queda de energia da Celesc ou de internet na região.`
+            ? `${count} usinas em ${city} ficaram sem comunicação ou entraram em modo backup (bateria) dentro da mesma janela de ${win} minutos, indicando possível queda de energia da rede elétrica ou de internet na região.`
             : `Múltiplas usinas em ${city} ficaram offline ou em backup simultaneamente.`,
         action:
-          "Verifique se há ocorrência na rede da Celesc em " +
+          "Verifique se há ocorrência na rede de distribuição em " +
           city +
           " antes de acionar manutenção individual em cada usina.",
         chips,
@@ -124,13 +124,13 @@ export function explainAlert(alert: ExplainableAlert): AlertExplanation {
       const soc = num(d.batterySoc);
       if (soc !== null) chips.push(`Bateria: ${Math.round(soc)}%`);
       return {
-        title: "Sem energia da Celesc (Modo Backup)",
+        title: "Sem energia da rede elétrica (Modo Backup)",
         summary:
           soc !== null
-            ? `A usina híbrida detectou falta de energia da rede elétrica (Celesc) em leituras consecutivas e assumiu a casa na bateria (${Math.round(soc)}%).`
-            : "A usina híbrida detectou falta de energia da rede elétrica (Celesc) e entrou em modo backup.",
+            ? `A usina híbrida detectou falta de energia da rede elétrica em leituras consecutivas e assumiu a casa na bateria (${Math.round(soc)}%).`
+            : "A usina híbrida detectou falta de energia da rede elétrica e entrou em modo backup.",
         action:
-          "O cliente já recebeu aviso push no aplicativo. Quando a energia da Celesc voltar, o alerta será resolvido automaticamente.",
+          "O cliente já recebeu aviso push no aplicativo. Quando a energia da rede elétrica voltar, o alerta será resolvido automaticamente.",
         chips,
       };
     }
@@ -142,10 +142,10 @@ export function explainAlert(alert: ExplainableAlert): AlertExplanation {
         title: "Bateria baixa durante o backup",
         summary:
           soc !== null
-            ? `A usina está operando sem energia da Celesc e a carga da bateria caiu para ${Math.round(soc)}%, abaixo do limite seguro configurado.`
-            : "A bateria atingiu nível crítico enquanto a casa está sem energia da Celesc.",
+            ? `A usina está operando sem energia da rede elétrica e a carga da bateria caiu para ${Math.round(soc)}%, abaixo do limite seguro configurado.`
+            : "A bateria atingiu nível crítico enquanto a casa está sem energia da rede elétrica.",
         action:
-          "Oriente o cliente a desligar cargas pesadas até o retorno da energia da Celesc ou geração solar.",
+          "Oriente o cliente a desligar cargas pesadas até o retorno da energia da rede elétrica ou geração solar.",
         chips,
       };
     }

@@ -15,7 +15,7 @@ import { BRAND } from "../../lib/brand";
 import { useClarezaTheme } from "../../lib/clareza3d/theme/ThemeContext";
 
 const ALERT_TYPES = [
-  { type: "grid_outage", label: "Falta de energia da Celesc" },
+  { type: "grid_outage", label: "Falta de energia da rede elétrica" },
   { type: "low_battery_backup", label: "Bateria baixa no backup" },
   { type: "no_communication", label: "Usina sem comunicação" },
   { type: "inverter_fault", label: "Atenção no inversor" },
@@ -35,7 +35,7 @@ function parseHour(str: string | null | undefined, fallback: number): number {
 
 export default function SettingsScreen() {
   const router = useRouter();
-  const { setVisualClareza3D } = useClarezaTheme();
+  const { setVisualClareza3D, alertsMuted, setAlertsMuted } = useClarezaTheme();
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>({
     grid_outage: true,
     low_battery_backup: true,
@@ -145,6 +145,11 @@ export default function SettingsScreen() {
       style={[styles.container, { backgroundColor: BRAND.backgroundColor }]}
       contentContainerStyle={styles.content}
     >
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Modo de testes</Text>
+        <Text style={styles.hint}>Oculta avisos neste dispositivo sem interromper a coleta ou o histórico.</Text>
+        <View style={styles.row}><Text style={styles.rowLabel}>Ocultar alertas</Text><Switch value={alertsMuted} onValueChange={setAlertsMuted} accessibilityLabel="Ocultar alertas"/></View>
+      </View>
       {__DEV__ && (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Visual Clareza 3D (DEV)</Text>
@@ -168,7 +173,7 @@ export default function SettingsScreen() {
           {savedFeedback && <Text style={styles.savedBadge}>Salvo ✓</Text>}
         </View>
         <Text style={styles.hint}>
-          Alertas urgentes (como falta de energia da Celesc) sempre tocam, mesmo
+          Alertas urgentes (como falta de energia da rede elétrica) sempre tocam, mesmo
           no horário de silêncio.
         </Text>
         {ALERT_TYPES.map((item) => (

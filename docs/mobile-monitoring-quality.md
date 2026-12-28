@@ -1,0 +1,9 @@
+# Monitoramento: interface, dados e grandezas elétricas
+
+- Painel web solicita usinas, alertas, saúde e identidade de forma independente; o resultado de usinas não espera alertas nem configurações. A tela inicia com indicadores indisponíveis e esqueleto, não com zeros simulados. Nas atualizações subsequentes mantém a última resposta em caso de erro.
+- Os totais de potência/energia indicam quantas usinas contribuíram. Zero pode ser apresentado quando efetivamente medido, não quando a API deixa de fornecer valor.
+- Configurações → Modo de testes (web) e Perfil → Monitoramento (mobile) ocultam as ocorrências na interface local. O status operacional, a coleta e o histórico permanecem ativos; as preferências de push são independentes.
+- O app apresenta potência e energia do dia antes da maquete, diferencia leitura desatualizada de potência zero e não desenha previsão fictícia no minigráfico. Animações respeitam a preferência por movimento reduzido.
+- Potência: W/kW; potência nominal instalada: kWp; energia: kWh; tensão: V; corrente: A; SOC: %. Fluxos de rede usam potência (kW), não tensão. Nas entradas MPPT, tensão/corrente CC. Fases R/S/T da Fox ESS somente se o payload real indicar a variável, unidade correspondente e valor válido; não se presume tensão fase-neutro, fase-fase, neutro ou terra a partir de um campo agregado.
+- Fox ESS: HTTP 200 sem envelope válido, telemetria vazia, SN divergente ou horário inválido não são sucesso. A idade segue o horário de medição fornecido, não o de uma consulta.
+- A execução do coletor via GitHub Actions não depende de aplicativo ou navegador aberto. O agendamento não tem garantia de pontualidade: para SLA industrial, implantar o daemon supervisionado definido em compose.collector.yml em um host permanente. A cadência e os limites de API por fabricante permanecem respeitados. Alterações neste workflow iniciam uma coleta não forçada na main, permitindo validação com credenciais existentes.

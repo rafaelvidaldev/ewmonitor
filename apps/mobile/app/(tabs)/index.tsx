@@ -41,13 +41,13 @@ function getFriendlyStatus(plant: MobilePlant): {
     return {emoji:"📡",title:"Sem dados atuais",subtitle:readingFreshness(plant.last_ts).text,bg:"#1E293B",border:"#64748B"};
   }
   if (plant.work_mode === "backup" || plant.grid_status === "off") {
-    if (!adaptApiPlantToSnapshot(plant).capabilities.hasBattery) return {emoji:"⚡",title:"Sem energia da Celesc",subtitle:"Sistema sem bateria de backup.",bg:"#451A03",border:"#F59E0B"};
+    if (!adaptApiPlantToSnapshot(plant).capabilities.hasBattery) return {emoji:"⚡",title:"Sem energia da rede elétrica",subtitle:"Sistema sem bateria de backup.",bg:"#451A03",border:"#F59E0B"};
     const soc = plant.battery_soc
       ? `${Math.round(Number(plant.battery_soc))}%`
       : "";
     return {
       emoji: "🔋",
-      title: "Sem energia da Celesc",
+      title: "Sem energia da rede elétrica",
       subtitle: soc
         ? `Sua casa está operando na bateria (${soc}).`
         : "Sua casa está operando na bateria.",
@@ -87,7 +87,7 @@ function getFriendlyStatus(plant: MobilePlant): {
   return {
     emoji: "✅",
     title: "Tudo certo",
-    subtitle: "Energia da Celesc normal e sua usina funcionando bem.",
+    subtitle: "Rede elétrica disponível e sua usina funcionando bem.",
     bg: "#064E3B",
     border: "#10B981",
   };
@@ -109,6 +109,7 @@ export default function HomeScreen() {
 }
 
 function LegacyHomeScreen() {
+  const { alertsMuted } = useClarezaTheme();
   const {
     plants,
     selectedPlant: plant,
@@ -202,7 +203,7 @@ function LegacyHomeScreen() {
           </View>
 
           {(() => {
-            const st = getFriendlyStatus(plant);
+            const st = getFriendlyStatus(alertsMuted ? { ...plant, open_alert_count: 0 } : plant);
             return (
               <View
                 style={[

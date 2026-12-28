@@ -25,7 +25,7 @@ function ClarezaTabIcon({
 }
 
 export default function TabsLayout() {
-  const { visualClareza3D, palette } = useClarezaTheme();
+  const { visualClareza3D, palette, alertsMuted, reduceMotion } = useClarezaTheme();
   const insets = useSafeAreaInsets();
   const bottomInset = Math.max(insets.bottom, 10);
 
@@ -52,6 +52,7 @@ export default function TabsLayout() {
         visualClareza3D
           ? {
               headerShown: false,
+              animation: reduceMotion ? "none" : "fade",
               tabBarAllowFontScaling: false,
               tabBarStyle: {
                 backgroundColor: palette.tab,
@@ -183,7 +184,7 @@ export default function TabsLayout() {
         name="alerts"
         options={{
           title: "Alertas",
-          href: visualClareza3D ? null : undefined,
+          href: visualClareza3D || alertsMuted ? null : undefined,
           tabBarIcon: ({ focused }) => (
             <Text style={{ fontSize: 20, opacity: focused ? 1 : 0.65 }}>
               🔔

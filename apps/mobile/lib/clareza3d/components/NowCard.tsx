@@ -33,9 +33,11 @@ interface MetricCardData {
 
 export function NowCard({
   snapshot,
+  pvAvailable = true,
 }: {
   snapshot: PlantSnapshot;
   nowSentence?: string;
+  pvAvailable?: boolean;
 }) {
   const { palette } = useClarezaTheme();
   const { hasMeter, hasBattery } = snapshot.capabilities;
@@ -52,10 +54,10 @@ export function NowCard({
   // 1. Solar generation (always present)
   cards.push({
     key: "solar",
-    label: "Solar",
-    value: formatCompactKw(Math.max(0, snapshot.pvKw)),
-    unit: "kW",
-    subtitle: "gerado pelos painéis",
+    label: "Potência FV",
+    value: pvAvailable ? formatCompactKw(Math.max(0, snapshot.pvKw)) : "—",
+    unit: pvAvailable ? "kW" : undefined,
+    subtitle: pvAvailable ? "potência fotovoltaica" : "sem leitura de potência",
     icon: <Sun size={15} strokeWidth={1.9} color={palette.text} />,
   });
 
@@ -165,7 +167,7 @@ export function NowCard({
             {row.map((card) => (
               <View
                 key={card.key}
-                style={[styles.tile, { backgroundColor: palette.card }]}
+                style={[styles.tile, { backgroundColor: palette.card, borderColor: palette.line }]}
               >
                 <View style={styles.tileTop}>
                   {card.icon}
@@ -205,7 +207,7 @@ export function NowCard({
                 </View>
 
                 <Text
-                  numberOfLines={1}
+                  numberOfLines={2}
                   style={[
                     styles.tileSub,
                     { color: palette.sub, fontFamily: FONTS.regular },
@@ -224,7 +226,7 @@ export function NowCard({
 
 const styles = StyleSheet.create({
   section: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
     gap: 10,
   },
   heading: {
@@ -241,6 +243,7 @@ const styles = StyleSheet.create({
   tile: {
     flex: 1,
     borderRadius: 18,
+    borderWidth: 1,
     paddingHorizontal: 14,
     paddingVertical: 13,
     gap: 4,

@@ -32,10 +32,10 @@ export function formatAlertMessage(
       case "grid_outage": {
         const soc = formatSoc(action.data.batterySoc);
         return {
-          title: "Sem energia da Celesc",
+          title: "Sem energia da rede elétrica",
           body: soc
-            ? `Sem energia da Celesc. Sua casa está na bateria (${soc}).`
-            : "Sem energia da Celesc. Sua casa está na bateria.",
+            ? `Sem energia da rede elétrica. Sua casa está na bateria (${soc}).`
+            : "Sem energia da rede elétrica. Sua casa está na bateria.",
         };
       }
       case "low_battery_backup": {
@@ -43,8 +43,8 @@ export function formatAlertMessage(
         return {
           title: "Bateria baixa no backup",
           body: soc
-            ? `Bateria baixa (${soc}) sem energia da Celesc. Economize energia.`
-            : "Bateria baixa sem energia da Celesc. Economize energia.",
+            ? `Bateria baixa (${soc}) sem energia da rede elétrica. Economize energia.`
+            : "Bateria baixa sem energia da rede elétrica. Economize energia.",
         };
       }
       case "no_communication": {
@@ -78,7 +78,7 @@ export function formatAlertMessage(
             : 15;
         return {
           title: `Queda regional em ${cityLabel}`,
-          body: `${count} usinas em ${cityLabel} ficaram sem energia da Celesc ou offline nos últimos ${win} min.`,
+          body: `${count} usinas em ${cityLabel} ficaram sem energia da rede elétrica ou offline nos últimos ${win} min.`,
         };
       }
       case "string_loss": {
@@ -107,8 +107,8 @@ export function formatAlertMessage(
   switch (action.type) {
     case "grid_outage":
       return {
-        title: "Energia da Celesc voltou",
-        body: `A energia da Celesc voltou ao normal em ${plantLabel}.`,
+        title: "Fornecimento da rede restabelecido",
+        body: `A fornecimento da rede foi restabelecido em ${plantLabel}.`,
       };
     case "low_battery_backup":
       return {

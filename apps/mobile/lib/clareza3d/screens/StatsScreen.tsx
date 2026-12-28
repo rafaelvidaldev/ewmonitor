@@ -290,10 +290,10 @@ export function StatsScreen() {
               Usada na hora: {formatKwhPtBr(flowBreakdown.selfUsed, 1)}
             </Text>
             <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.medium }}>
-              Enviada para a Celesc: {formatKwhPtBr(flowBreakdown.exp, 1)}
+              Enviada para a rede: {formatKwhPtBr(flowBreakdown.exp, 1)}
             </Text>
             <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.medium }}>
-              Vinda da Celesc: {formatKwhPtBr(flowBreakdown.imp, 1)}
+              Vinda da rede: {formatKwhPtBr(flowBreakdown.imp, 1)}
             </Text>
           </View>
         </Card>

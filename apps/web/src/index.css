@@ -58,3 +58,23 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #334155;
 }
+
+/* Lightweight, non-blocking transitions. Never delay telemetry. */
+.ew-enter { animation: ew-enter 180ms ease-out both; }
+.ew-skeleton { animation: ew-skeleton 1.3s ease-in-out infinite alternate; }
+@keyframes ew-enter { from { opacity: .65; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes ew-skeleton { from { opacity: .55; } to { opacity: .95; } }
+button:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 2px solid #6ee7b7;
+  outline-offset: 3px;
+}
+@media (max-width: 767px) {
+  .ew-header-row { align-items: flex-start; }
+  .ew-header-actions { width: 100%; }
+  .ew-header-actions > button { min-height: 40px; }
+  .ew-bg-solar, .ew-bg-solar-tv { background-attachment: scroll; background-image: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ew-enter, .ew-skeleton, .animate-pulse, .animate-spin { animation: none !important; }
+  * { scroll-behavior: auto !important; transition-duration: 0s !important; }
+}

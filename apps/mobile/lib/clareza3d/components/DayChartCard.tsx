@@ -50,7 +50,6 @@ export function DayChartCard({
       H - padB - (kw / maxKw) * (H - padT - padB);
 
     let pvPath = "";
-    let forecastTailPath = "";
     let lastCoord: { x: number; y: number } | null = null;
 
     if (sorted.length >= 2) {
@@ -62,18 +61,6 @@ export function DayChartCard({
         .join(" ");
       lastCoord = coords[coords.length - 1];
 
-      // Subtle dotted bell-curve completion tail toward sunset
-      const endX = W - 4;
-      const endY = H - padB;
-      if (lastCoord.x < endX - 6) {
-        const midX = (lastCoord.x + endX) / 2;
-        const cpY = Math.min(endY, lastCoord.y + (endY - lastCoord.y) * 0.28);
-        forecastTailPath = `M ${lastCoord.x.toFixed(1)} ${lastCoord.y.toFixed(
-          1
-        )} Q ${midX.toFixed(1)} ${cpY.toFixed(1)} ${endX.toFixed(
-          1
-        )} ${endY.toFixed(1)}`;
-      }
     }
 
     const formattedKwh =
@@ -127,23 +114,13 @@ export function DayChartCard({
               { color: palette.sub, fontFamily: FONTS.regular },
             ]}
           >
-            desde o nascer do sol
+            {todayKwh !== null && todayKwh !== undefined ? "Energia registrada hoje" : "Sem total disponível"}
           </Text>
         </View>
 
         <View style={styles.heroChartBox}>
           {sorted.length >= 2 ? (
             <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
-              {forecastTailPath ? (
-                <Path
-                  d={forecastTailPath}
-                  fill="none"
-                  stroke="#CBD5E1"
-                  strokeWidth={2}
-                  strokeDasharray="3 4"
-                  strokeLinecap="round"
-                />
-              ) : null}
               <Path
                 d={pvPath}
                 fill="none"
@@ -164,17 +141,7 @@ export function DayChartCard({
               ) : null}
             </Svg>
           ) : (
-            <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
-              <Line
-                x1={6}
-                y1={H - 8}
-                x2={W - 6}
-                y2={H - 8}
-                stroke="#CBD5E1"
-                strokeWidth={2}
-                strokeDasharray="3 4"
-              />
-            </Svg>
+            <Text style={{ color: palette.sub, fontSize: 12, textAlign: "center", fontFamily: FONTS.medium }}>Histórico insuficiente</Text>
           )}
         </View>
       </Pressable>
@@ -407,7 +374,7 @@ export function DayChartCard({
 
 const styles = StyleSheet.create({
   heroCard: {
-    marginHorizontal: 16,
+    marginHorizontal: 12,
     borderRadius: 20,
     paddingHorizontal: 16,
     paddingVertical: 15,

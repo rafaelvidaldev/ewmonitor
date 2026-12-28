@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  ActivityIndicator,
+  Animated,
   AppState,
   Linking,
   Modal,
@@ -94,6 +96,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     palette,
     statusColors,
     economicMode,
+    alertsMuted,
     reduceMotion,
     getPlantProperty,
     tariffBrl,
@@ -113,6 +116,14 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   const [now, setNow] = useState(() => new Date());
   const [liveUntil, setLiveUntil] = useState(0);
   const selectedPlantId = selectedPlant?.id;
+  const entrance = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (!isFocused || reduceMotion) { entrance.setValue(1); return; }
+    entrance.setValue(0.82);
+    const animation = Animated.timing(entrance, { toValue: 1, duration: 180, useNativeDriver: true });
+    animation.start();
+    return () => animation.stop();
+  }, [selectedPlantId, isFocused, reduceMotion, entrance]);
   const detailSeq = useRef(0);
   const liveActive = liveUntil > now.getTime();
   useEffect(() => {
@@ -236,9 +247,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   // Build Day Chart points in local browser/device hour
   const chartPoints: DayChartPoint[] = useMemo(() => {
     if (!selectedPlant) return [];
-    const todayIso = new Date().toISOString().slice(0, 10);
     return dayReadings
-      .filter((r) => r.ts.slice(0, 10) === todayIso)
+      .filter((r) => new Date(r.ts).toDateString() === new Date().toDateString() && r.pv_w !== null && r.pv_w !== "" && Number.isFinite(Number(r.pv_w)))
       .map((r) => {
         const d = new Date(r.ts);
         const hour = d.getHours() + d.getMinutes() / 60;
@@ -257,7 +267,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     const items: KpiItem[] = [];
 
     const todayKwh =
-      selectedPlant.today_kwh !== null && selectedPlant.today_kwh !== ""
+      selectedPlant.today_kwh !== null && selectedPlant.today_kwh !== undefined && selectedPlant.today_kwh !== "" && Number.isFinite(Number(selectedPlant.today_kwh))
         ? Number(selectedPlant.today_kwh)
         : null;
 
@@ -328,13 +338,14 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   if (loading && !selectedPlant) {
     return (
       <View style={[styles.centerBox, { backgroundColor: palette.bg }]}>
-        <Text style={{ color: palette.text, fontFamily: FONTS.bold, fontSize: 16 }}>
+        <ActivityIndicator size="large" color={palette.num} style={{ marginBottom: 14 }}/><Text style={{ color: palette.text, fontFamily: FONTS.bold, fontSize: 16, textAlign: "center" }}>
           Carregando sua usina...
         </Text>
       </View>
     );
   }
 
+  if (!selectedPlant && refreshError) return <View style={[styles.centerBox, { backgroundColor: palette.bg }]}><Card><Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Não foi possível carregar as usinas</Text><Text style={{ color: palette.sub }}>{refreshError}</Text><Pressable accessibilityRole="button" onPress={() => void reloadPlants()} style={[styles.primaryBtn, { backgroundColor: palette.btn, borderColor: palette.line, borderWidth: 1 }]}><Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Tentar novamente</Text></Pressable></Card></View>;
   if (!selectedPlant || !snapshot || !computed) {
     return (
       <View style={[styles.centerBox, { backgroundColor: palette.bg }]}>
@@ -391,7 +402,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       : weatherCondition;
 
   const todayKwh =
-    selectedPlant.today_kwh !== null && selectedPlant.today_kwh !== ""
+    selectedPlant.today_kwh !== null && selectedPlant.today_kwh !== undefined && selectedPlant.today_kwh !== "" && Number.isFinite(Number(selectedPlant.today_kwh))
       ? Number(selectedPlant.today_kwh)
       : null;
 
@@ -403,7 +414,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       <TopBar
         cityKwpLine={cityKwpLine}
         plantName={snapshot.name}
-        hasUnreadAlerts={(selectedPlant.open_alert_count ?? 0) > 0}
+        hasUnreadAlerts={!alertsMuted && (selectedPlant.open_alert_count ?? 0) > 0}
         canSwitchPlant={plants.length > 1}
         onPressPlant={() => setPickerOpen(true)}
         onPressSupport={() => router.push("/support")}
@@ -420,7 +431,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         weatherText={weatherText}
       />
 
-      <ScrollView
+      <Animated.ScrollView
+        style={{ opacity: entrance }}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
@@ -433,20 +445,37 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         <Card>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <View style={{ flex: 1 }}>
-              <Text style={{ color: palette.sub, fontFamily: FONTS.semibold, fontSize: 11 }}>{profileLabel}</Text>
-              <Text style={{ color: freshness.state === "fresh" ? palette.text : "#C77C00", fontFamily: FONTS.bold, fontSize: 13 }}>{freshness.text}</Text>
+              <Text style={{ color: palette.sub, fontFamily: FONTS.semibold, fontSize: 12 }}>{profileLabel}</Text>
+              <Text style={{ color: freshness.state === "fresh" ? palette.text : statusColors.warn.texto, fontFamily: FONTS.bold, fontSize: 14 }}>{freshness.text}</Text>
               <Text style={{ color: palette.text, fontSize: 11, marginTop: 4 }}>
-                {refreshError ?? (liveActive ? "Consultando novos dados a cada 10 s. Depende do fabricante." : "Dados fornecidos pelo fabricante; não é uma leitura instantânea.")}
+                {refreshError ?? (liveActive ? "Consulta a cada 10 s; atualização depende do fabricante." : alertsMuted ? "Modo de testes · alertas ocultos" : "Dados do fabricante")}
               </Text>
             </View>
             <Pressable accessibilityRole="button" onPress={() => setLiveUntil(liveActive ? 0 : Date.now() + 60_000)}
-              style={{ padding: 10, borderRadius: 12, borderWidth: 1, borderColor: palette.line }}>
+              style={{ minHeight: 44, paddingHorizontal: 10, justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: palette.btnLine, backgroundColor: liveActive ? palette.accentBg : palette.btn }}>
               <Text style={{ color: palette.text, fontFamily: FONTS.bold, fontSize: 12 }}>
-                {liveActive ? `Parar (${Math.ceil((liveUntil - now.getTime()) / 1000)}s)` : "Acompanhar ao vivo"}
+                {liveActive ? `Parar (${Math.ceil((liveUntil - now.getTime()) / 1000)}s)` : "Ao vivo"}
               </Text>
             </Pressable>
           </View>
         </Card>
+        {isOffline || freshness.state === "stale" ? (
+          <Card><Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Sem dados atuais</Text>
+            <Text style={{ color: palette.text, marginTop: 4 }}>{freshness.text}. Os valores instantâneos não são exibidos até chegar uma nova leitura.</Text>
+          </Card>
+        ) : <NowCard snapshot={snapshot} pvAvailable={selectedPlant.pv_w !== null && selectedPlant.pv_w !== undefined && selectedPlant.pv_w !== "" && Number.isFinite(Number(selectedPlant.pv_w))} />}
+
+        <DayChartCard
+          mode="hero"
+          points={chartPoints}
+          hasMeter={snapshot.capabilities.hasMeter}
+          nowHour={nowDecimalHour}
+          todayKwh={todayKwh}
+          summaryText={null}
+          onPressStats={() => router.push("/(tabs)/stats" as never)}
+        />
+
+        <Text style={{ color: palette.text, fontSize: 17, fontFamily: FONTS.extrabold, marginHorizontal: 12 }}>Fluxo de energia</Text>
         {/* Architectural 3D Stage Card matching visual reference */}
         <View
           style={[
@@ -477,7 +506,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         </View>
 
         {/* Show prominent banner only when an abnormal alert or outage occurs */}
-        {(computed.copy.tone !== "ok" || isIslandMode) && (
+        {!alertsMuted && !isOffline && !isIslandMode && computed.copy.tone !== "ok" && (
           <StatusBanner
             tone={computed.copy.tone}
             title={computed.copy.title}
@@ -486,7 +515,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         )}
 
         {/* Island Mode Card during grid outage */}
-        {isIslandMode && (
+        {isIslandMode && !alertsMuted && (
           <Card
             style={{
               backgroundColor: statusColors.alert.fundo,
@@ -513,7 +542,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
                 fontFamily: FONTS.regular,
               }}
             >
-              Sem rede da Celesc desde {formatHourHHMM(snapshot.lastUpdate)}.
+              Rede indisponível na leitura de {formatHourHHMM(snapshot.lastUpdate)}.
               {snapshot.soc !== null
                 ? ` Bateria em ${Math.round(snapshot.soc)}%.`
                 : ""}
@@ -521,22 +550,9 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
             <View style={styles.islandBtns}>
               <Pressable
                 onPress={() =>
-                  void Linking.openURL("https://www.celesc.com.br/")
-                }
-                style={[
-                  styles.islandBtn,
-                  { backgroundColor: statusColors.alert.icone },
-                ]}
-              >
-                <Text style={{ color: "#FFFFFF", fontSize: 13, fontFamily: FONTS.bold }}>
-                  Avisar a Celesc
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() =>
                   Alert.alert(
                     "Dicas para a bateria durar mais",
-                    "Evite ligar chuveiro elétrico, forno elétrico, ar-condicionado ou máquinas pesadas até a energia da Celesc retornar."
+                    "Evite ligar chuveiro elétrico, forno elétrico, ar-condicionado ou máquinas pesadas até o fornecimento da rede retornar."
                   )
                 }
                 style={[
@@ -562,24 +578,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           </Card>
         )}
 
-        {isOffline || freshness.state === "stale" ? (
-          <Card><Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Sem dados atuais</Text>
-            <Text style={{ color: palette.text, marginTop: 4 }}>{freshness.text}. Os valores instantâneos não são exibidos até chegar uma nova leitura.</Text>
-          </Card>
-        ) : <NowCard snapshot={snapshot} nowSentence={computed.copy.nowSentence} />}
-
-        <DayChartCard
-          mode="hero"
-          points={chartPoints}
-          hasMeter={snapshot.capabilities.hasMeter}
-          nowHour={nowDecimalHour}
-          todayKwh={todayKwh}
-          summaryText={null}
-          onPressStats={() => router.push("/(tabs)/stats" as never)}
-        />
-
         {secondaryKpis.length > 0 && <KpiGrid items={secondaryKpis} />}
-      </ScrollView>
+      </Animated.ScrollView>
 
       {/* Fullscreen Interactive 3D Modal */}
       <Modal
@@ -696,11 +696,11 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   scrollContent: {
-    gap: 14,
+    gap: 12,
     paddingBottom: 24,
   },
   sceneCard: {
-    marginHorizontal: 16,
+    marginHorizontal: 12,
     borderRadius: 24,
     overflow: "hidden",
   },

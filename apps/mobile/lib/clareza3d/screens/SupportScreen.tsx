@@ -22,7 +22,7 @@ const FAQ = [
   },
   {
     q: "Como funciona a falta de energia em sistemas híbridos?",
-    a: "Quando falta energia da Celesc, o inversor híbrido muda automaticamente para a bateria em fração de segundo para manter o circuito essencial ligado.",
+    a: "Quando falta energia da rede elétrica, o inversor híbrido muda automaticamente para a bateria em fração de segundo para manter o circuito essencial ligado.",
   },
   {
     q: "Por que a geração caiu em um dia de nuvens?",

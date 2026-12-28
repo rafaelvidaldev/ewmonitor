@@ -328,7 +328,7 @@ export function ParamsPanel({
       {/* Section 2: Power Outage & Backup */}
       <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-6">
         <h3 className="text-base font-bold text-amber-300 mb-2">
-          2. Falta de Energia da Celesc e Bateria (Sistemas Híbridos)
+          2. Falta de Energia da rede elétrica e Bateria (Sistemas Híbridos)
         </h3>
         <ParamRow
           label="Leituras seguidas em modo backup para disparar push"

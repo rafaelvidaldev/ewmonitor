@@ -1,6 +1,11 @@
 name: Coleta Automática Solar (24/7)
 
 on:
+  # Run a non-forced production smoke collection after collector workflow changes.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/collect.yml"
   schedule:
     # Coleta a cada 5 minutos (respeita cadência por marca: Fronius 5 min, Fox ESS conforme cota diária)
     - cron: "*/5 * * * *"
@@ -22,7 +27,7 @@ jobs:
   collect:
     name: Coletar telemetria e avaliar alertas
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - name: Checkout repositório
         uses: actions/checkout@v5

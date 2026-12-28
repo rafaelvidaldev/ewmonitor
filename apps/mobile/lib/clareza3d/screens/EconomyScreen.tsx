@@ -100,7 +100,7 @@ export function EconomyScreen() {
         <Text style={styles.heroSub}>
           {tariffBrl !== null && tariffBrl > 0
             ? `Estimativa calculada com tarifa de R$ ${formatPtBrNumber(tariffBrl, 2)}/kWh configurada no seu Perfil.`
-            : "Configure o valor da tarifa da Celesc no Perfil para converter sua geração em reais (R$)."}
+            : "Configure o valor da tarifa de energia no Perfil para converter sua geração em reais (R$)."}
         </Text>
         {tariffBrl === null && (
           <Pressable

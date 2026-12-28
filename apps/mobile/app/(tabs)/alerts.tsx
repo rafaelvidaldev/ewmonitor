@@ -23,7 +23,7 @@ interface MobileAlert {
 
 const FRIENDLY_INFO: Record<string, { title: string; tip: string }> = {
   grid_outage: {
-    title: "Sem energia da Celesc",
+    title: "Sem energia da rede elétrica",
     tip: "Detectamos falta de energia da rede elétrica. Se sua usina tem bateria, a casa segue alimentada pelo backup.",
   },
   low_battery_backup: {

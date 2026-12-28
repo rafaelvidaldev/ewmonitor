@@ -170,6 +170,9 @@ export class FoxEssAdapter implements ProviderAdapter {
             );
           }
 
+          if (body.errno !== FOXESS_ERRNO_OK || body.result === undefined || body.result === null) {
+            throw new FoxEssApiError("Fox ESS retornou uma resposta sem confirmação ou sem resultado válido.", body.errno, res.status);
+          }
           return body.result as T;
         }),
       {
@@ -261,10 +264,18 @@ export class FoxEssAdapter implements ProviderAdapter {
         { sn: plant.providerPlantId, variables: [] }
       );
 
-      const first = result?.[0];
-      return first
-        ? mapFoxEssRealQueryToReading(plant.providerPlantId, first, this.now())
-        : null;
+      const first = Array.isArray(result) ? result[0] : undefined;
+      if (!first || !Array.isArray(first.datas) || first.datas.length === 0) {
+        throw new FoxEssApiError("Fox ESS retornou telemetria vazia.");
+      }
+      if (first.deviceSN && first.deviceSN !== plant.providerPlantId) {
+        throw new FoxEssApiError("Fox ESS retornou dados de outro dispositivo.");
+      }
+      // The request time is not the measurement time. Never mark old/unknown data as fresh.
+      if (!first.time || !Number.isFinite(new Date(first.time).getTime())) {
+        throw new FoxEssApiError("Fox ESS retornou telemetria sem horário de medição válido.");
+      }
+      return mapFoxEssRealQueryToReading(plant.providerPlantId, first, this.now());
     });
   }
 

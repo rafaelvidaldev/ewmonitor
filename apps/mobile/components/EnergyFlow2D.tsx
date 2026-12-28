@@ -12,7 +12,7 @@ export interface EnergyFlowProps {
 }
 
 /**
- * Isolated 2D animated energy flow component (Sol -> Casa -> Bateria -> Energia da Celesc).
+ * Isolated 2D animated energy flow component (Sol -> Casa -> Bateria -> Energia da rede elétrica).
  * Kept standalone so it can be replaced by a 3D view in Phase 2 without touching screen logic.
  */
 export function EnergyFlow2D({
@@ -167,7 +167,7 @@ export function EnergyFlow2D({
           ]}
         >
           <Text style={styles.emoji}>{gridOff ? "⚠️" : "⚡"}</Text>
-          <Text style={styles.nodeTitle}>Energia da Celesc</Text>
+          <Text style={styles.nodeTitle}>Rede elétrica</Text>
           <Text
             style={[
               styles.nodeValue,

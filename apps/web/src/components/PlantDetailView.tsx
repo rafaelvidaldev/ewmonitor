@@ -78,6 +78,7 @@ export interface PlantDetailData {
   latestRaw?: {
     station?: { dataItemMap?: Record<string, unknown> };
     dataItemMap?: Record<string, unknown>;
+    datas?: Array<{ variable: string; unit?: string; value: string | number | null }>;
   } | null;
 }
 
@@ -444,6 +445,7 @@ function InteractiveTimeChart({
 
 export function PlantDetailView({
   detail,
+  alertsMuted = false,
   token,
   range,
   onRangeChange,
@@ -451,6 +453,7 @@ export function PlantDetailView({
   onReload,
 }: {
   detail: PlantDetailData;
+  alertsMuted?: boolean;
   token: string;
   range: "day" | "week" | "month";
   onRangeChange: (r: "day" | "week" | "month") => void;
@@ -665,7 +668,7 @@ export function PlantDetailView({
     }
     return {
       acPowerW: hasAc ? acSum : null,
-      gridVoltageV: voltCount > 0 ? voltSum / voltCount : null,
+      gridVoltageV: inverters.length === 1 && voltCount === 1 ? voltSum : null,
     };
   }, [inverters, readingsByDevice]);
 
@@ -692,6 +695,18 @@ export function PlantDetailView({
           latestWithVoltage?.grid_voltage_v !== undefined
         ? Number(latestWithVoltage.grid_voltage_v)
         : inverterAggregateKpi.gridVoltageV;
+  const phaseMeasurements = recent && detail.plant.provider === "foxess" && Array.isArray(detail.latestRaw?.datas)
+    ? (["R", "S", "T"] as const).flatMap(phase => {
+        const read = (variable: string, unit: string) => {
+          const item = detail.latestRaw?.datas?.find(d => d.variable === variable && d.unit?.trim().toUpperCase() === unit);
+          if (!item || item.value === null || String(item.value).trim() === "") return null;
+          const n = Number(item.value);
+          return Number.isFinite(n) && n >= 0 ? n : null;
+        };
+        const voltage = read(`${phase}Volt`, "V");
+        const current = read(`${phase}Current`, "A");
+        return voltage !== null || current !== null ? [{ phase, voltage, current }] : [];
+      }) : [];
   const dailySlice = detail.dailyEnergy.slice(
     range === "week" ? -7 : range === "month" ? -30 : -14
   );
@@ -779,16 +794,11 @@ export function PlantDetailView({
         </div>
         {(hasMeter || gridVoltageDisplay !== null || (latest?.grid_status === "on" || latest?.grid_status === "off")) && (
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-          <p className="text-xs text-slate-400">Energia da Celesc</p>
+          <p className="text-xs text-slate-400">Tensão da rede</p>
           <p className="text-2xl font-bold text-white mt-1">
-            {!recent ? "—" : gridVoltageDisplay !== null
-              ? `${gridVoltageDisplay.toFixed(1)} V`
-              : latest?.grid_status === "on"
-                ? "Normal"
-                : latest?.grid_status === "off"
-                  ? "Sem rede"
-                  : "—"}
+            {recent && gridVoltageDisplay !== null && Number.isFinite(gridVoltageDisplay) ? `${gridVoltageDisplay.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} V` : "—"}
           </p>
+          <p className="text-xs text-slate-400 mt-1">{recent && latest?.grid_status === "on" ? "Rede disponível" : recent && latest?.grid_status === "off" ? "Rede indisponível" : "Estado da rede não informado"}</p>
         </div>
         )}
         {hasBattery && (
@@ -802,16 +812,21 @@ export function PlantDetailView({
         </div>
         )}
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-          <p className="text-xs text-slate-400">Inversores / Alertas</p>
+          <p className="text-xs text-slate-400">{alertsMuted ? "Inversores" : "Inversores / Alertas"}</p>
           <p className="text-2xl font-bold text-white mt-1">
             {inverters.length}{" "}
             <span className="text-sm font-normal text-slate-400">
-              inv • {detail.alerts.filter((a) => a.status !== "resolvido").length} alertas
+              {alertsMuted ? "inv." : `inv. · ${detail.alerts.filter(a => a.status !== "resolvido").length} alertas`}
             </span>
           </p>
         </div>
       </div>
 
+      {phaseMeasurements.length > 0 && <section className="rounded-2xl border border-white/10 bg-slate-900 p-4">
+        <h3 className="font-semibold">Grandezas elétricas por fase</h3>
+        <p className="text-xs text-slate-400 mt-1">Valores informados pelo inversor. A referência da tensão depende do equipamento.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">{phaseMeasurements.map(({ phase, voltage, current }) => <div key={phase} className="rounded-xl bg-slate-950 p-3"><p className="font-semibold text-sm">Fase {phase}</p>{voltage !== null && <p className="text-sm text-slate-200">Tensão: {voltage.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} V</p>}{current !== null && <p className="text-sm text-slate-200">Corrente: {current.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} A</p>}</div>)}</div>
+      </section>}
       {detail.plant.export_config_supported && <details className="rounded-xl border border-white/10 p-3">
         <summary className="cursor-pointer text-sm font-semibold text-slate-300">Configuração de exportação</summary>
         <p className="text-xs text-slate-400 mt-2">Confirme o modo cadastrado no fabricante. Não altera parâmetros do equipamento; ausência de injeção não demonstra grid zero.</p>
@@ -948,8 +963,8 @@ export function PlantDetailView({
                       <thead className="text-slate-400 border-b border-white/[0.07]">
                         <tr>
                           <th className="py-2 pr-2">Entrada</th>
-                          <th className="py-2 pr-2">Tensão (V)</th>
-                          <th className="py-2 pr-2">Corrente (A)</th>
+                          <th className="py-2 pr-2">Tensão CC (V)</th>
+                          <th className="py-2 pr-2">Corrente CC (A)</th>
                           <th className="py-2 pr-2">Potência</th>
                           <th className="py-2 text-right">Status Físico</th>
                         </tr>
@@ -1097,9 +1112,9 @@ export function PlantDetailView({
 
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5 space-y-3">
           <h3 className="text-sm font-semibold text-white">
-            Alertas da Usina ({detail.alerts.length})
+            {alertsMuted ? "Alertas ocultos" : `Alertas da usina (${detail.alerts.length})`}
           </h3>
-          {detail.alerts.length === 0 ? (
+          {alertsMuted ? <p className="text-xs text-slate-400">Modo de testes ativo. Histórico preservado.</p> : detail.alerts.length === 0 ? (
             <p className="text-xs text-slate-500">
               Nenhum alerta registrado para esta usina.
             </p>

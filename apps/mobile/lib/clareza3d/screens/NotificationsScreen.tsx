@@ -22,7 +22,7 @@ interface AlertItem {
 
 const ALERT_COPY: Record<string, { title: string; tip: string }> = {
   grid_outage: {
-    title: "Sem energia da Celesc",
+    title: "Sem energia da rede elétrica",
     tip: "Falta de energia elétrica detectada. Se sua usina tem bateria, a casa segue alimentada pelo backup.",
   },
   low_battery_backup: {
@@ -53,7 +53,7 @@ const ALERT_COPY: Record<string, { title: string; tip: string }> = {
 
 export function NotificationsScreen() {
   const router = useRouter();
-  const { palette, statusColors } = useClarezaTheme();
+  const { palette, statusColors, alertsMuted } = useClarezaTheme();
   const insets = useSafeAreaInsets();
 
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
@@ -81,10 +81,11 @@ export function NotificationsScreen() {
   }, [loadAlerts]);
 
   const filtered = useMemo(() => {
+    if (alertsMuted) return [];
     if (filter === "alta") return alerts.filter((a) => a.severity === "alta");
     if (filter === "other") return alerts.filter((a) => a.severity !== "alta");
     return alerts;
-  }, [alerts, filter]);
+  }, [alerts, filter, alertsMuted]);
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const todayList = filtered.filter((a) => a.opened_at.slice(0, 10) === todayIso);
@@ -217,10 +218,10 @@ export function NotificationsScreen() {
         <Card style={{ alignItems: "center", paddingVertical: 28 }}>
           <Bell size={28} strokeWidth={1.8} color={palette.sub} />
           <Text style={{ fontSize: 16, color: palette.text, fontFamily: FONTS.extrabold, marginTop: 4 }}>
-            Nenhuma notificação por aqui
+            {alertsMuted ? "Alertas ocultos" : "Nenhuma notificação por aqui"}
           </Text>
           <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.regular, textAlign: "center" }}>
-            Quando houver algum evento importante na sua usina, avisaremos aqui e no seu celular.
+            {alertsMuted ? "Modo de testes ativo. Reative os avisos no Perfil para consultar o histórico." : "Quando houver algum evento importante na sua usina, avisaremos aqui e no seu celular."}
           </Text>
         </Card>
       )}
