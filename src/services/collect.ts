@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { batteryTelemetryPresent } from "../domain/plant-capabilities.js";
 import type { FetchLike } from "../domain/adapter.js";
 import type { PartialAlertRuleParams } from "../domain/alerts/params.js";
 import {
@@ -576,6 +577,7 @@ async function collectAccount(options: {
           devTypeId?: number | null;
         }> = [];
         const hybridPlantIds = new Set<string>();
+        const meterPlantIds = new Set<string>();
 
         for (const d of devices) {
           const plantRow = plantByProviderId.get(d.providerPlantId);
@@ -594,7 +596,10 @@ async function collectAccount(options: {
           });
           if (d.kind === "battery") {
             hybridPlantIds.add(plantRow.id);
+            plantRow.has_battery = true;
+            plantRow.kind = "hybrid";
           }
+          if (d.kind === "meter") meterPlantIds.add(plantRow.id);
         }
 
         await bulkUpsertDevices(db, mappedDevices);
@@ -602,11 +607,17 @@ async function collectAccount(options: {
         if (hybridPlantIds.size > 0) {
           await db.query(
             `UPDATE monitor.plants
-             SET kind = 'hybrid', has_battery = true
-             WHERE id = ANY($1::uuid[]) AND (kind <> 'hybrid' OR has_battery = false)`,
+             SET kind = 'hybrid', has_battery = true,
+                 system_type = CASE WHEN system_type = 'on_grid' THEN 'hybrid' ELSE system_type END
+             WHERE id = ANY($1::uuid[]) AND (kind <> 'hybrid' OR has_battery = false OR system_type = 'on_grid')`,
             [[...hybridPlantIds]]
           );
         }
+
+        if (meterPlantIds.size > 0) await db.query(
+          "UPDATE monitor.plants SET has_meter = true WHERE id = ANY($1::uuid[]) AND has_meter IS NULL",
+          [[...meterPlantIds]]
+        );
 
         await db.query(
           `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
@@ -654,6 +665,20 @@ async function collectAccount(options: {
     const coverage = inspectReadingCoverage(rawReadings, plantProviderIds,
       explicitNow ? now : new Date(), maxReadingAgeMs);
     const readings = coverage.valid;
+    const telemetryBatteryPlants = new Set<string>();
+    for (const r of readings) {
+      const p = plantByProviderId.get(r.providerPlantId);
+      if (p && !p.has_battery && batteryTelemetryPresent({ battery_soc: r.batterySoc, battery_w: r.batteryW })) {
+        telemetryBatteryPlants.add(p.id);
+        p.has_battery = true;
+        p.kind = "hybrid";
+      }
+    }
+    if (telemetryBatteryPlants.size > 0) await db.query(
+      `UPDATE monitor.plants SET has_battery = true, kind = 'hybrid',
+       system_type = CASE WHEN system_type = 'on_grid' THEN 'hybrid' ELSE system_type END
+       WHERE id = ANY($1::uuid[])`, [[...telemetryBatteryPlants]]
+    );
     const coverageError = coverage.missingCount > 0
       ? `Telemetria incompleta: ${coverage.freshCount}/${coverage.expectedCount} usinas com leitura recente (${coverage.rejectedCount} registros descartados).`
       : undefined;

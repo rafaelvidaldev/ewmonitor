@@ -140,7 +140,7 @@ function formatRelativeTime(iso: string | null): string {
   return `há ${Math.floor(hours / 24)}d`;
 }
 
-function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "last_ts">) {
+function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "last_ts" | "has_battery">) {
   const ts = p.last_ts ? new Date(p.last_ts).getTime() : NaN;
   if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || Date.now() - ts >= 10 * 60_000) {
     return {
@@ -152,7 +152,7 @@ function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "las
   if (p.work_mode === "backup" || p.grid_status === "off") {
     return {
       key: "backup",
-      label: "Na bateria",
+      label: p.has_battery && p.work_mode === "backup" ? "Em backup" : "Sem rede",
       sublabel: "Sem energia da Celesc",
       dotClass: "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)] animate-pulse",
       badgeClass: "bg-amber-500/12 text-amber-300 ring-1 ring-amber-500/30",
@@ -1077,7 +1077,7 @@ export function MonitoramentoModule() {
                       Atenção imediata:{" "}
                       {[
                         kpis.backup > 0
-                          ? `${kpis.backup} usina(s) na bateria (sem energia da Celesc)`
+                          ? `${kpis.backup} usina(s) sem rede da Celesc`
                           : null,
                         kpis.fault > 0 ? `${kpis.fault} com falha` : null,
                         kpis.plantsWithAlerts > 0
@@ -1230,7 +1230,7 @@ export function MonitoramentoModule() {
                     ["all", "Todas", kpis.total],
                     ["alerts", "Com alertas", kpis.plantsWithAlerts],
                     ["normal", "Online", kpis.online],
-                    ["backup", "Na bateria", kpis.backup],
+                    ["backup", "Sem rede", kpis.backup],
                     ["offline", "Sem sinal", kpis.offline],
                     ["fault", "Falha", kpis.fault],
                   ] as Array<[string, string, number]>

@@ -24,7 +24,7 @@ export function BatteryDetailScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const loadData = useCallback(async () => {
-    if (!selectedPlant) return;
+    if (!selectedPlant || !adaptApiPlantToSnapshot(selectedPlant).capabilities.hasBattery) return;
     try {
       const res = await mobileFetch<{
         readings: Array<{ ts: string; battery_soc: string | null }>;
@@ -51,6 +51,13 @@ export function BatteryDetailScreen() {
       })
     : null;
 
+  if (!snapshot?.capabilities.hasBattery) {
+    return <View style={[styles.container, { backgroundColor: palette.bg, padding: 20, paddingTop: insets.top + 20 }]}>
+      <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Voltar">
+        <Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Voltar à usina</Text>
+      </Pressable>
+    </View>;
+  }
   const soc = snapshot?.soc ?? null;
   const pct = soc !== null ? Math.max(0, Math.min(100, Math.round(soc))) : 0;
 

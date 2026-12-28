@@ -1,3 +1,5 @@
+import { readingFreshness } from "../../lib/clareza3d/domain/freshness";
+import { adaptApiPlantToSnapshot } from "../../lib/clareza3d/domain/adapters";
 import React, { useState } from "react";
 import {
   Linking,
@@ -35,7 +37,11 @@ function getFriendlyStatus(plant: MobilePlant): {
   bg: string;
   border: string;
 } {
+  if (readingFreshness(plant.last_ts).state !== "fresh") {
+    return {emoji:"📡",title:"Sem dados atuais",subtitle:readingFreshness(plant.last_ts).text,bg:"#1E293B",border:"#64748B"};
+  }
   if (plant.work_mode === "backup" || plant.grid_status === "off") {
+    if (!adaptApiPlantToSnapshot(plant).capabilities.hasBattery) return {emoji:"⚡",title:"Sem energia da Celesc",subtitle:"Sistema sem bateria de backup.",bg:"#451A03",border:"#F59E0B"};
     const soc = plant.battery_soc
       ? `${Math.round(Number(plant.battery_soc))}%`
       : "";
@@ -212,27 +218,19 @@ function LegacyHomeScreen() {
             );
           })()}
 
-          <EnergyFlow2D
-            pvKw={Number(plant.pv_w ?? 0) / 1000}
-            loadKw={Number(plant.load_w ?? 0) / 1000}
-            batteryKw={
-              plant.battery_w !== null ? Number(plant.battery_w) / 1000 : null
-            }
-            batterySoc={
-              plant.battery_soc !== null ? Number(plant.battery_soc) : null
-            }
-            gridKw={Number(plant.grid_w ?? 0) / 1000}
-            gridOff={
-              plant.grid_status === "off" || plant.work_mode === "backup"
-            }
-            hasBattery={plant.has_battery}
-          />
+          {readingFreshness(plant.last_ts).state === "fresh" && (() => {
+            const snap = adaptApiPlantToSnapshot(plant);
+            return <EnergyFlow2D pvKw={snap.pvKw} loadKw={snap.loadKw}
+              batteryKw={snap.batteryKw !== null ? -snap.batteryKw : null} batterySoc={snap.soc}
+              gridKw={snap.gridKw !== null ? -snap.gridKw : null} gridOff={snap.gridAvailable === false}
+              hasBattery={snap.capabilities.hasBattery} />;
+          })()}
 
           <View style={styles.kpiRow}>
             <View style={styles.kpiCard}>
               <Text style={styles.kpiLabel}>Gerado hoje</Text>
               <Text style={styles.kpiValue}>
-                {plant.today_kwh ? Number(plant.today_kwh).toFixed(1) : "0.0"}
+                {plant.today_kwh ? Number(plant.today_kwh).toFixed(1) : "—"}
               </Text>
               <Text style={styles.kpiUnit}>kWh</Text>
             </View>

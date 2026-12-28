@@ -1,3 +1,4 @@
+import { resolvePlantCapabilities } from "./domain/plant-capabilities.js";
 import http from "node:http";
 import { PORT } from "./env.js";
 import { checkDbHealth, getAuthUserById, pool, withUserRls } from "./db.js";
@@ -124,6 +125,7 @@ async function applyPlantConfigForCustomer(
   if (plantIds.length === 0 || !rawConfig || typeof rawConfig !== "object") {
     return;
   }
+  if (plantIds.length !== 1) return; // configuration is per plant, not per customer portfolio
   const cfg = rawConfig as Record<string, unknown>;
   const prop =
     cfg.propertyType === "casa" ||
@@ -418,6 +420,11 @@ export async function handleRequest(
             `SELECT p.id, p.tenant_id, p.provider_account_id, p.provider_plant_id,
                     p.name, p.kwp, p.kind, p.has_battery, p.property_type, p.system_type, p.has_meter,
                     p.city, p.timezone, p.active,
+                    to_jsonb(p)->>'export_mode' AS export_mode,
+                    (to_jsonb(p) ? 'export_mode') AS export_config_supported,
+                    EXISTS (SELECT 1 FROM monitor.devices d WHERE d.plant_id = p.id AND d.kind = 'battery') AS battery_detected,
+                    EXISTS (SELECT 1 FROM monitor.devices d WHERE d.plant_id = p.id AND d.kind = 'meter') AS meter_detected,
+                    EXISTS (SELECT 1 FROM monitor.devices d WHERE d.plant_id = p.id AND d.kind = 'inverter' AND d.model ~* '^(Hoymiles[[:space:]]+)?(HMS|HMT)-') AS micro_detected,
                     pa.provider,
                     lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
                     lr.battery_soc, lr.grid_voltage_v, lr.grid_status, lr.work_mode,
@@ -456,7 +463,10 @@ export async function handleRequest(
               AND ed.day = (now() AT TIME ZONE COALESCE(p.timezone, 'America/Sao_Paulo'))::date
              ORDER BY p.name ASC`
           );
-          return r.rows;
+          return r.rows.map((p) => {
+            const capabilities = resolvePlantCapabilities(p);
+            return { ...p, kind: capabilities.hasBattery ? "hybrid" : "on_grid", has_battery: capabilities.hasBattery, capabilities };
+          });
         });
         sendJson(res, 200, { plants }, origin);
         return;
@@ -498,7 +508,9 @@ export async function handleRequest(
 
         const detail = await withUserRls(auth.userId, async (client) => {
           const plantRes = await client.query(
-            `SELECT p.id, p.tenant_id, p.provider_account_id, p.provider_plant_id, p.name, p.kwp, p.kind, p.has_battery, p.city, p.timezone, p.active,
+            `SELECT p.id, p.tenant_id, p.provider_account_id, p.provider_plant_id, p.name, p.kwp, p.kind, p.has_battery, p.city, p.timezone, p.active, p.property_type, p.system_type, p.has_meter,
+                    to_jsonb(p)->>'export_mode' AS export_mode,
+                    (to_jsonb(p) ? 'export_mode') AS export_config_supported,
                     pa.provider
              FROM monitor.plants p
              LEFT JOIN monitor.provider_accounts pa ON pa.id = p.provider_account_id
@@ -589,7 +601,7 @@ export async function handleRequest(
                 )
               : Promise.resolve({ rows: [] }),
             client.query(
-              `SELECT raw FROM monitor.readings
+              `SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode, raw FROM monitor.readings
                WHERE plant_id = $1
                ORDER BY ts DESC
                LIMIT 1`,
@@ -612,8 +624,15 @@ export async function handleRequest(
             ),
           ]);
 
+          const { raw: _latestRaw, ...latest } = latestRawRes.rows[0] ?? {};
+          const capabilities = resolvePlantCapabilities({
+            ...plantRes.rows[0], ...latest,
+            battery_detected: devicesRes.rows.some((d) => d.kind === "battery"),
+            meter_detected: devicesRes.rows.some((d) => d.kind === "meter"),
+            micro_detected: devicesRes.rows.some((d) => d.kind === "inverter" && /^(Hoymiles\s+)?(HMS|HMT)-/i.test(d.model ?? "")),
+          });
           return {
-            plant: plantRes.rows[0],
+            plant: { ...plantRes.rows[0], has_battery: capabilities.hasBattery, capabilities },
             range,
             devices: devicesRes.rows,
             mpptConfigs: mpptCfgRes.rows,
@@ -621,6 +640,7 @@ export async function handleRequest(
             readings: readingsRes.rows,
             prevDayReadings: prevDayReadingsRes.rows,
             latestRaw: latestRawRes.rows[0]?.raw ?? null,
+            latestReading: latestRawRes.rows.length ? latest : null,
             dailyEnergy: dailyRes.rows,
             alerts: alertsRes.rows,
           };
@@ -631,6 +651,34 @@ export async function handleRequest(
           return;
         }
         sendJson(res, 200, detail, origin);
+        return;
+      }
+
+      // Record a technician-confirmed export configuration. Never sends a command to an inverter.
+      const exportMatch = /^\/api\/plants\/([0-9a-f-]{36})\/export-mode$/i.exec(url.pathname);
+      if (method === "PATCH" && exportMatch) {
+        const body = await readJsonBody(req);
+        const mode = body.exportMode;
+        if (mode !== null && mode !== "zero_export" && mode !== "unrestricted" && mode !== "limited") {
+          sendJson(res, 400, { error: "Informe um modo de exportação válido ou desconhecido (null)." }, origin);
+          return;
+        }
+        const result = await pool.query<{ tenant_id: string; supported: boolean }>(
+          `SELECT tenant_id, (to_jsonb(p) ? 'export_mode') AS supported FROM monitor.plants p WHERE id = $1`,
+          [exportMatch[1]]
+        );
+        const plant = result.rows[0];
+        if (!plant || !(await requireTenantAdmin(auth.userId, plant.tenant_id))) {
+          sendJson(res, 403, { error: "Apenas o administrador da usina pode confirmar esta configuração." }, origin);
+          return;
+        }
+        if (!plant.supported) {
+          sendJson(res, 409, { error: "Atualização do banco de dados necessária para configurar o modo de exportação." }, origin);
+          return;
+        }
+        await pool.query("UPDATE monitor.plants SET export_mode = $2 WHERE id = $1 AND tenant_id = $3",
+          [exportMatch[1], mode, plant.tenant_id]);
+        sendJson(res, 200, { ok: true, exportMode: mode }, origin);
         return;
       }
 

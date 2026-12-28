@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -13,6 +13,7 @@ import { mobileFetch } from "../../api";
 import { useSelectedPlant } from "../../plant-context";
 import { Card } from "../components/Card";
 import { ListRow } from "../components/ListRow";
+import { adaptApiPlantToSnapshot } from "../domain/adapters";
 import { formatKwPtBr, formatPtBrNumber } from "../domain/scenario";
 import { formatHourHHMM } from "../domain/texts";
 import { useClarezaTheme } from "../theme/ThemeContext";
@@ -51,19 +52,22 @@ export function EquipmentScreen() {
   const [invReadings, setInvReadings] = useState<InvReading[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
+  const deviceRequest = useRef(0);
+  useEffect(() => { deviceRequest.current++; setDevices([]); setInvReadings([]); }, [selectedPlant?.id]);
+
   const loadDevices = useCallback(async () => {
+    const seq = ++deviceRequest.current;
     if (!selectedPlant) return;
     try {
       const res = await mobileFetch<{
         devices: DeviceItem[];
         inverterReadings: InvReading[];
       }>(`/api/plants/${selectedPlant.id}?range=day`);
-      setDevices(res.devices ?? []);
-      setInvReadings(res.inverterReadings ?? []);
+      if (seq === deviceRequest.current) { setDevices(res.devices ?? []); setInvReadings(res.inverterReadings ?? []); }
     } catch {
       // handled gracefully
     }
-  }, [selectedPlant]);
+  }, [selectedPlant?.id, selectedPlant?.last_ts]);
 
   useEffect(() => {
     void loadDevices();
@@ -75,6 +79,7 @@ export function EquipmentScreen() {
     setRefreshing(false);
   }, [loadDevices]);
 
+  const hasBattery = selectedPlant ? adaptApiPlantToSnapshot(selectedPlant).capabilities.hasBattery : false;
   const isOffline =
     !selectedPlant?.last_ts ||
     selectedPlant.work_mode === "offline" ||
@@ -196,14 +201,14 @@ export function EquipmentScreen() {
         })
       )}
 
-      {selectedPlant?.has_battery && !devices.some((d) => d.kind === "battery") && (
+      {selectedPlant && hasBattery && !devices.some((d) => d.kind === "battery") && (
         <Card>
           <ListRow
             isFirst
             label="Bateria da usina"
             subtitle="Ver carga atual, histórico do dia e autonomia."
             rightText={
-              selectedPlant.battery_soc
+              selectedPlant.battery_soc !== null
                 ? `${Math.round(Number(selectedPlant.battery_soc))}%`
                 : "—"
             }

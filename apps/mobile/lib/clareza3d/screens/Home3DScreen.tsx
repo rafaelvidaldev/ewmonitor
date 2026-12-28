@@ -224,8 +224,9 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     const ageState = readingFreshness(selectedPlant?.last_ts, now.getTime()).state;
     const scenario = ageState !== "fresh" ? "offline" : deriveScenario(snapshot, now);
     const copy = buildScenarioCopy(scenario, snapshot, { now, sunriseLabel });
-    const sceneProps = {
-      ...buildSceneProps(snapshot, weather, time, now),
+    const baseScene = buildSceneProps(snapshot, weather, time, now);
+    const sceneProps = { ...baseScene,
+      flags: { ...baseScene.flags, offline: scenario === "offline" },
       showChips: false,
     };
     const a11y = buildSceneAccessibilityLabel(snapshot, weather);
@@ -285,10 +286,10 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       let sumPv = 0;
       let sumSelf = 0;
       for (const r of dayReadings) {
-        const pv = Math.max(0, Number(r.pv_w ?? 0) / 1000);
-        const gridExp =
-          normalizeGridKwByProvider(selectedPlant.provider, r.grid_w !== null ? Number(r.grid_w) : null) ??
-          0;
+        if (r.pv_w === null || r.grid_w === null) continue;
+        const pv = Math.max(0, Number(r.pv_w) / 1000);
+        const gridExp = normalizeGridKwByProvider(selectedPlant.provider, Number(r.grid_w));
+        if (gridExp === null || !Number.isFinite(gridExp) || !Number.isFinite(pv)) continue;
         if (pv > 0.05) {
           sumPv += pv;
           const exported = Math.max(0, gridExp);
@@ -363,20 +364,20 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     );
   }
 
+  const profileLabel = [snapshot.capabilities.microinverter ? (snapshot.capabilities.hasBattery ? "Microinversor + bateria" : "Microinversor") : snapshot.capabilities.hasBattery ? "Com bateria" : "On-grid", snapshot.exportMode === "zero_export" ? "Grid zero" : snapshot.exportMode === "limited" ? "Exportação limitada" : null].filter(Boolean).join(" · ");
   const cityKwpLine = `${snapshot.city} · ${formatPtBrNumber(snapshot.kwp, 1)} kWp`;
   const freshness = readingFreshness(selectedPlant.last_ts, now.getTime());
   const isOffline = computed.scenario === "offline";
   const isFault = computed.scenario === "falha";
-  const isIslandMode =
-    computed.scenario === "queda" || computed.scenario === "backup";
+  const isIslandMode = snapshot.capabilities.hasBattery && (computed.scenario === "queda" || computed.scenario === "backup");
 
   const statusLabel = isOffline
     ? freshness.state === "missing" ? "Sem dados" : freshness.state === "stale" ? "Desatualizado" : "Sem sinal"
     : isFault
       ? "Falha"
       : isIslandMode
-        ? "Na bateria"
-        : freshness.state === "stale" ? "Desatualizado" : "Online";
+        ? "Sem rede"
+        : computed.scenario === "queda" ? "Sem rede" : freshness.state === "stale" ? "Desatualizado" : "Online";
   const statusDotColor = isOffline || isFault
     ? "#E5484D"
     : isIslandMode
@@ -395,7 +396,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
       : null;
 
   const nowDecimalHour = now.getHours() + now.getMinutes() / 60;
-  const secondaryKpis = kpiItems.filter((k) => k.key !== "today_kwh");
+  const secondaryKpis = kpiItems.filter((k) => k.key !== "today_kwh" && k.key !== "battery");
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.bg }]}>
@@ -432,6 +433,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         <Card>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <View style={{ flex: 1 }}>
+              <Text style={{ color: palette.sub, fontFamily: FONTS.semibold, fontSize: 11 }}>{profileLabel}</Text>
               <Text style={{ color: freshness.state === "fresh" ? palette.text : "#C77C00", fontFamily: FONTS.bold, fontSize: 13 }}>{freshness.text}</Text>
               <Text style={{ color: palette.text, fontSize: 11, marginTop: 4 }}>
                 {refreshError ?? (liveActive ? "Consultando novos dados a cada 10 s. Depende do fabricante." : "Dados fornecidos pelo fabricante; não é uma leitura instantânea.")}

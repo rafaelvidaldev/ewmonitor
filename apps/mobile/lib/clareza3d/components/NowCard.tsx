@@ -122,45 +122,25 @@ export function NowCard({
     });
   }
 
-  // 4. Grid exchange (always shown cleanly on 2nd slot for pure on-grid or 4th slot on 2x2)
-  let gridVal = "0,0";
-  let gridUnit: string | undefined = "kW";
-  let gridSub = "sem trocar com a rede";
-
-  if (snapshot.gridAvailable === false) {
-    gridVal = "0,0";
-    gridUnit = "kW";
-    gridSub = "sem energia da Celesc";
-  } else if (snapshot.gridKw !== null) {
-    const gAbs = Math.abs(snapshot.gridKw);
-    if (gAbs <= 0.05) {
-      gridVal = "0,0";
-      gridSub = "sem trocar com a rede";
-    } else if (snapshot.gridKw > 0.05) {
-      gridVal = formatCompactKw(gAbs);
-      gridSub = "injetando na rede";
-    } else {
-      gridVal = formatCompactKw(gAbs);
-      gridSub = "puxando da rede";
+  // Rede elétrica só aparece como fluxo quando há medição.
+  // Sem medidor, não deduzimos injeção a partir da geração solar.
+  if (hasMeter) {
+    let gridVal = "—";
+    let gridUnit: string | undefined;
+    let gridSub = "aguardando medição";
+    if (snapshot.gridAvailable === false) {
+      gridSub = "rede indisponível";
+    } else if (snapshot.gridKw !== null) {
+      gridVal = formatCompactKw(Math.abs(snapshot.gridKw));
+      gridUnit = "kW";
+      gridSub = Math.abs(snapshot.gridKw) <= 0.05 ? "troca próxima de zero"
+        : snapshot.gridKw > 0 ? "injetando na rede" : "puxando da rede";
     }
-  } else if (!hasMeter && !hasBattery) {
-    // Pure On-Grid without consumption meter exports its PV generation directly
-    gridVal = formatCompactKw(Math.max(0, snapshot.pvKw));
-    gridSub = snapshot.pvKw > 0.05 ? "injetando na rede" : "sem geração agora";
-  } else {
-    gridVal = "—";
-    gridUnit = undefined;
-    gridSub = "aguardando medidor";
+    cards.push({
+      key: "rede", label: "Rede", value: gridVal, unit: gridUnit, subtitle: gridSub,
+      icon: <RadioTower size={15} strokeWidth={1.9} color={palette.text} />,
+    });
   }
-
-  cards.push({
-    key: "rede",
-    label: "Rede",
-    value: gridVal,
-    unit: gridUnit,
-    subtitle: gridSub,
-    icon: <RadioTower size={15} strokeWidth={1.9} color={palette.text} />,
-  });
 
   // Chunk into clean 2-column rows
   const rows: MetricCardData[][] = [];

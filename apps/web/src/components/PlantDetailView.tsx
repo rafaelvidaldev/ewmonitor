@@ -36,6 +36,11 @@ export interface PlantDetailData {
     has_battery: boolean;
     city: string | null;
     provider?: string | null;
+    system_type?: "on_grid" | "hybrid" | "micro" | null;
+    has_meter?: boolean | null;
+    export_mode?: "zero_export" | "limited" | "unrestricted" | null;
+    export_config_supported?: boolean;
+    capabilities?: { hasBattery: boolean; hasMeter: boolean; microinverter: boolean; exportMode?: "zero_export" | "limited" | "unrestricted" | null };
   };
   range: "day" | "week" | "month";
   devices: Array<{
@@ -56,6 +61,7 @@ export interface PlantDetailData {
     grid_status: string;
     work_mode: string;
   }>;
+  latestReading?: PlantDetailData["readings"][number] | null;
   prevDayReadings?: Array<{ ts: string; pv_w: string | null }>;
   dailyEnergy: Array<{
     day: string;
@@ -461,6 +467,7 @@ export function PlantDetailView({
   );
   const [savingMppt, setSavingMppt] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [savingExport, setSavingExport] = useState(false);
   const [customMpptInput, setCustomMpptInput] = useState("");
   const [hoverDayIdx, setHoverDayIdx] = useState<number | null>(null);
 
@@ -511,6 +518,19 @@ export function PlantDetailView({
     } finally {
       setSavingMppt(null);
     }
+  }
+
+  async function saveExportMode(mode: "zero_export" | "limited" | "unrestricted" | null) {
+    setSavingExport(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/plants/${detail.plant.id}/export-mode`, { method: "PATCH", token,
+        body: JSON.stringify({ exportMode: mode }) });
+      setFeedback("Configuração de exibição registrada. Nenhum comando foi enviado ao inversor.");
+      await onReload();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Não foi possível salvar.");
+    } finally { setSavingExport(false); }
   }
 
   // Group inverter readings by device
@@ -592,7 +612,17 @@ export function PlantDetailView({
       }));
   }, [readingsByDevice, activeDeviceId]);
 
-  const latest = detail.readings[detail.readings.length - 1];
+  const latest = detail.latestReading ?? detail.readings[detail.readings.length - 1];
+  const isRecent = (ts: string | undefined) => {
+    const age = ts ? Date.now() - new Date(ts).getTime() : NaN;
+    return Number.isFinite(age) && age >= -5 * 60_000 && age < 10 * 60_000;
+  };
+  const latestAge = latest?.ts ? Math.max(0, Math.floor((Date.now() - new Date(latest.ts).getTime()) / 60_000)) : null;
+  const recent = isRecent(latest?.ts);
+  const hasBattery = Boolean(detail.plant.capabilities?.hasBattery || detail.plant.has_battery || detail.devices.some(d => d.kind === "battery"));
+  const hasMeter = detail.plant.capabilities?.hasMeter ?? (detail.plant.has_meter === true || detail.devices.some(d => d.kind === "meter"));
+  const isMicro = detail.plant.capabilities?.microinverter ?? (detail.plant.system_type === "micro" || detail.plant.provider === "hoymiles");
+  const exportMode = detail.plant.capabilities?.exportMode ?? detail.plant.export_mode ?? null;
   const latestWithPv = useMemo(() => {
     for (let i = detail.readings.length - 1; i >= 0; i -= 1) {
       if (detail.readings[i]?.pv_w !== null && detail.readings[i]?.pv_w !== undefined) {
@@ -623,7 +653,7 @@ export function PlantDetailView({
     for (const inv of inverters) {
       const list = readingsByDevice.get(inv.id) ?? [];
       const lastInv = list[list.length - 1];
-      if (!lastInv) continue;
+      if (!lastInv || !isRecent(lastInv.ts)) continue;
       if (lastInv.ac_power_w !== null && lastInv.ac_power_w !== undefined) {
         acSum += Number(lastInv.ac_power_w);
         hasAc = true;
@@ -642,11 +672,11 @@ export function PlantDetailView({
   const pvDisplayW =
     latest?.pv_w !== null && latest?.pv_w !== undefined
       ? Number(latest.pv_w)
-      : latestWithPv?.pv_w !== null && latestWithPv?.pv_w !== undefined
+      : isRecent(latestWithPv?.ts) && latestWithPv?.pv_w !== null && latestWithPv?.pv_w !== undefined
         ? Number(latestWithPv.pv_w)
         : inverterAggregateKpi.acPowerW;
   const pvFallbackHint =
-    latest?.pv_w === null && latestWithPv?.ts
+    latest?.pv_w === null && isRecent(latestWithPv?.ts) && latestWithPv?.ts
       ? `Última leitura às ${new Date(latestWithPv.ts).toLocaleTimeString("pt-BR", {
           hour: "2-digit",
           minute: "2-digit",
@@ -658,7 +688,7 @@ export function PlantDetailView({
   const gridVoltageDisplay =
     latest?.grid_voltage_v !== null && latest?.grid_voltage_v !== undefined
       ? Number(latest.grid_voltage_v)
-      : latestWithVoltage?.grid_voltage_v !== null &&
+      : isRecent(latestWithVoltage?.ts) && latestWithVoltage?.grid_voltage_v !== null &&
           latestWithVoltage?.grid_voltage_v !== undefined
         ? Number(latestWithVoltage.grid_voltage_v)
         : inverterAggregateKpi.gridVoltageV;
@@ -691,9 +721,13 @@ export function PlantDetailView({
               </span>
             )}
             <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/[0.08] text-xs text-slate-300">
-              {detail.plant.kind === "hybrid" ? "Híbrida" : "On-Grid"}
+              {hasBattery ? "Com bateria" : isMicro ? "Microinversor" : "On-grid"}
             </span>
+            {(exportMode === "zero_export" || exportMode === "limited") && <span className="px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20 text-xs text-sky-200">{exportMode === "zero_export" ? "Grid zero configurado" : "Exportação limitada"}</span>}
           </div>
+          <p className={recent ? "text-xs text-slate-400" : "text-xs text-amber-300"}>
+            {latestAge === null || !Number.isFinite(latestAge) ? "Sem dados de coleta" : `Última leitura: há ${latestAge < 60 ? latestAge + " min" : latestAge < 1440 ? Math.floor(latestAge/60) + " h" : Math.floor(latestAge/1440) + " d"}${recent ? "" : " · dados desatualizados"}`}
+          </p>
           {detail.plant.city && (
             <p className="text-sm text-slate-400">{detail.plant.city}</p>
           )}
@@ -733,20 +767,21 @@ export function PlantDetailView({
       )}
 
       {/* Top KPIs */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 tabular-nums">
+      <div className="grid grid-cols-2 md:grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4 tabular-nums">
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Potência PV Agora</p>
           <p className="text-2xl font-bold text-sky-400 mt-1">
-            {pvDisplayW !== null ? `${(pvDisplayW / 1000).toFixed(2)} kW` : "—"}
+            {recent && pvDisplayW !== null ? `${(pvDisplayW / 1000).toFixed(2)} kW` : "—"}
           </p>
-          {pvFallbackHint && (
+          {recent && pvFallbackHint && (
             <p className="text-[11px] text-slate-400 mt-0.5">{pvFallbackHint}</p>
           )}
         </div>
+        {(hasMeter || gridVoltageDisplay !== null || (latest?.grid_status === "on" || latest?.grid_status === "off")) && (
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Energia da Celesc</p>
           <p className="text-2xl font-bold text-white mt-1">
-            {gridVoltageDisplay !== null
+            {!recent ? "—" : gridVoltageDisplay !== null
               ? `${gridVoltageDisplay.toFixed(1)} V`
               : latest?.grid_status === "on"
                 ? "Normal"
@@ -755,16 +790,17 @@ export function PlantDetailView({
                   : "—"}
           </p>
         </div>
+        )}
+        {hasBattery && (
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Bateria</p>
           <p className="text-2xl font-bold text-emerald-400 mt-1">
-            {latest?.battery_soc !== null && latest?.battery_soc !== undefined
+            {recent && latest?.battery_soc !== null && latest?.battery_soc !== undefined
               ? `${Math.round(Number(latest.battery_soc))}%`
-              : detail.plant.has_battery
-                ? "—"
-                : "Não possui"}
+              : "—"}
           </p>
         </div>
+        )}
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Inversores / Alertas</p>
           <p className="text-2xl font-bold text-white mt-1">
@@ -775,6 +811,16 @@ export function PlantDetailView({
           </p>
         </div>
       </div>
+
+      {detail.plant.export_config_supported && <details className="rounded-xl border border-white/10 p-3">
+        <summary className="cursor-pointer text-sm font-semibold text-slate-300">Configuração de exportação</summary>
+        <p className="text-xs text-slate-400 mt-2">Confirme o modo cadastrado no fabricante. Não altera parâmetros do equipamento; ausência de injeção não demonstra grid zero.</p>
+        <select value={exportMode ?? ""} disabled={savingExport}
+          onChange={(e) => void saveExportMode((e.target.value || null) as "zero_export" | "limited" | "unrestricted" | null)}
+          className="mt-2 bg-[#070B14] text-slate-200 rounded-lg border border-white/10 p-2 text-sm">
+          <option value="">Não confirmado</option><option value="zero_export">Grid zero</option><option value="limited">Limite parcial</option><option value="unrestricted">Sem limite configurado</option>
+        </select>
+      </details>}
 
       {/* Charts Grid */}
       <div className="grid xl:grid-cols-2 gap-6">
@@ -797,7 +843,7 @@ export function PlantDetailView({
           }
         />
 
-        <div className="space-y-2">
+        {mpptSeries.some(series => series.points.length > 0) && <div className="space-y-2">
           {inverters.length > 1 && (
             <div className="flex items-center gap-2 text-xs">
               <span className="text-slate-400">Inversor no gráfico de MPPTs:</span>
@@ -828,11 +874,12 @@ export function PlantDetailView({
                   : 35 * 60_000
             }
           />
-        </div>
+        </div>}
       </div>
 
       {/* Per-Inverter Detailed Cards with Manual MPPT Connected Config */}
-      <div className="space-y-4">
+      <details className="space-y-4 rounded-xl border border-white/10 p-4">
+        <summary className="cursor-pointer font-semibold text-slate-300">Diagnóstico avançado de inversores e MPPT ({inverters.length})</summary>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-lg font-bold text-white">
@@ -1001,7 +1048,7 @@ export function PlantDetailView({
             );
           })}
         </div>
-      </div>
+      </details>
 
       {/* Bottom 2-Column: Daily Comparison Bars + Plant Alerts */}
       <div className="grid xl:grid-cols-2 gap-6">

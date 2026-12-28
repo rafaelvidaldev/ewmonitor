@@ -9,8 +9,8 @@ export const FLOW_THRESHOLD_KW = 0.05;
 export const OFFLINE_TIMEOUT_MS = 30 * 60_000;
 
 export function deriveSystemKind(snapshot: PlantSnapshot): SystemKind {
-  if (snapshot.capabilities.microinverter) return "micro";
   if (snapshot.capabilities.hasBattery) return "hibrido";
+  if (snapshot.capabilities.microinverter) return "micro";
   return "ongrid";
 }
 
@@ -24,6 +24,7 @@ export function deriveScenario(s: PlantSnapshot, now: Date): Scenario {
   }
   if (s.inverterFault) return "falha";
   if (s.gridAvailable === false) {
+    if (!s.capabilities.hasBattery) return "queda";
     return s.pvKw > FLOW_THRESHOLD_KW ? "queda" : "backup";
   }
   if (s.exportLimited) return "gridzero";
