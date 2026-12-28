@@ -16,13 +16,14 @@
     "test:watch": "vitest",
     "test:e2e": "node scripts/run-isolated-tests.mjs e2e",
     "check": "npm run check:backend && npm run check:web && npm run check:mobile && npm run check:db:unit",
-    "check:backend": "npm run build && npm test -- src",
+    "check:backend": "npm run build && npm test -- src && npm run check:api:bundle",
     "check:web": "npm test -- apps/web --passWithNoTests && npm --prefix apps/web run build",
     "check:mobile": "npm test -- apps/mobile && npm --prefix apps/mobile run typecheck && npm run check:mobile:bundle",
     "check:mobile:bundle": "node scripts/build-mobile-3d-bundle.mjs --check",
     "build:mobile:bundle": "node scripts/build-mobile-3d-bundle.mjs",
     "check:db:unit": "node --test db/tests/*.test.cjs scripts/tests/*.test.mjs",
-    "check:db:isolated": "node scripts/run-isolated-tests.mjs postgres"
+    "check:db:isolated": "node scripts/run-isolated-tests.mjs postgres",
+    "check:api:bundle": "node scripts/check-api-bundle.mjs"
   },
   "dependencies": {
     "@neon/auth": "^0.8.2",
@@ -41,5 +42,8 @@
     "typescript": "^5.9.3",
     "vitest": "^5.1.2",
     "esbuild": "0.28.2"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }
