@@ -54,3 +54,16 @@ Container sem root, filesystem somente leitura, heartbeat atômico em tmpfs e ro
 O workflow manual de migrações de segurança executa exclusivamente 0010–0012, após autorização explícita do operador (checkbox e SHA exato da main com CI aprovada), com preflight agregado e verificação transacional. Push não aplica estas migrações à produção. Vínculos inconsistentes são preservados, mas não autorizam acesso; duplicatas regionais ficam no histórico marcadas resolvidas. Se a migração falhar, parar e revisar log sem publicar uma versão incompatível. Não rodar toda a pasta de migrações automaticamente no banco do coletor.
 
 O workflow de publicação só confirma Vercel success quando /health retorna o SHA esperado e a página de produção responde. Falha de publicação exige log autorizado; não significa falha do teste local.
+
+### Configuração Vercel (web e API no mesmo projeto)
+
+O projeto precisa usar a raiz do repositório, pois `api/index.ts`, `package.json` e `vercel.json` estão nela; a interface está em `apps/web`. No painel Vercel, em Settings > Build and Deployment:
+
+- Root Directory: deixar vazio (raiz do repositório), **não** `apps/web`.
+- Framework Preset: Other. O `vercel.json` versionado define a configuração de build; não manter overrides divergentes.
+- Install Command: `npm ci`.
+- Build Command: `npm run build:web` (instala e compila o frontend a partir da raiz).
+- Output Directory: `apps/web/dist`.
+- Node.js: 22.x. Não alterar variáveis de ambiente ou segredos ao corrigir o build.
+
+Se o log disser `Missing script: "build:web"`, confirme primeiro Root Directory e o SHA do checkout. Não adicione um alias no package do frontend para mascarar a raiz errada: a API precisa ser incluída. Após salvar os ajustes, faça um novo deploy da main, preferencialmente sem cache de build na primeira tentativa. Confirme a implantação pelo workflow de publicação e pelo SHA retornado por /health. Depois valide a aba Parâmetros (Modo de testes e Alertas da empresa, este último disponível para administrador), a lista de usinas e o detalhe responsivo. A publicação não autoriza executar novas migrações.
