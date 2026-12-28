@@ -194,7 +194,7 @@ export function PlantDetailView({
   const exportMode = detail.plant.capabilities?.exportMode ?? detail.plant.export_mode ?? null;
   const pvDisplayW = nonNegative(latest?.pv_w);
   const gridVoltageDisplay = nonNegative(latest?.grid_voltage_v);
-  const phaseMeasurements = recent && detail.plant.provider === "foxess" && Array.isArray(detail.latestRaw?.datas)
+  const phaseMeasurements = !detail.deviceElectrical?.length && recent && detail.plant.provider === "foxess" && Array.isArray(detail.latestRaw?.datas)
     ? (["R", "S", "T"] as const).flatMap(phase => {
         const read = (variable: string, unit: string) => {
           const item = detail.latestRaw?.datas?.find(d => d.variable === variable && d.unit?.trim().toUpperCase() === unit);
@@ -315,6 +315,17 @@ export function PlantDetailView({
         </div>
       </div>
 
+      {!!detail.deviceElectrical?.length && <section className="rounded-2xl border border-white/10 bg-slate-900 p-4">
+        <h3 className="font-semibold">Grandezas elétricas por equipamento</h3>
+        <p className="text-xs text-slate-400 mt-1">Valores informados individualmente. Não são calculados neutro, terra, média entre fases ou corrente ausente.</p>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 mt-3">{detail.deviceElectrical.map(e => <article key={e.deviceId} className="bg-slate-950 rounded-xl border border-white/10 p-3">
+          <h4 className="font-semibold text-sm">{detail.devices.find(d=>d.id===e.deviceId)?.model ?? "Inversor"}</h4>
+          <p className="text-xs text-slate-400 mb-2">{e.timestampSource==="measurement"?"Medição":e.timestampSource==="received"?"Recebimento":"Registro"} {formatRelativeTime(e.recordedAt)}{!isRecent(e.recordedAt)?" · desatualizado":""}</p>
+          <dl className="grid gap-2 sm:grid-cols-2">{e.quantities.map(q=><div key={q.conductor+"-"+q.quantity+"-"+q.reference} className="bg-slate-900 p-2 rounded-lg">
+            <dt className="text-xs text-slate-300">{q.quantity==="current"?"Corrente":q.reference==="phase-neutral"?"Tensão fase-neutro":q.reference==="phase-phase"?"Tensão fase-fase":"Tensão (referência não informada)"} {q.reference==="phase-neutral"?q.conductor+"–N":q.reference==="phase-phase"?q.conductor.split("").join("–"):q.conductor}</dt>
+            <dd className="text-sm font-bold text-slate-100 tabular-nums">{q.value.toLocaleString("pt-BR",{minimumFractionDigits:q.unit==="A"?2:1,maximumFractionDigits:q.unit==="A"?2:1})} {q.unit}</dd>
+          </div>)}</dl></article>)}</div>
+      </section>}
       {phaseMeasurements.length > 0 && <section className="rounded-2xl border border-white/10 bg-slate-900 p-4">
         <h3 className="font-semibold">Grandezas elétricas por fase</h3>
         <p className="text-xs text-slate-400 mt-1">Valores informados pelo inversor. A referência da tensão depende do equipamento.</p>
@@ -438,7 +449,7 @@ export function PlantDetailView({
                       {invRecent ? metric(lastInv?.temperature_c, "°C", 1, 1) : "—"}
                     </span>
                     <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] text-slate-200">
-                      Rede:{" "}
+                      Tensão CA reportada:{" "}
                       {invRecent ? metric(lastInv?.grid_voltage_v, "V", 0, 1) : "—"}
                     </span>
                   </div>

@@ -31,6 +31,12 @@ interface DeviceItem {
   serial: string | null;
 }
 
+interface ElectricalSnapshot {
+  deviceId: string;
+  recordedAt: string | null;
+  timestampSource: "measurement" | "received" | "unknown";
+  quantities: Array<{ conductor: string; quantity: "voltage"|"current"; value:number;unit:"V"|"A";reference:"phase-neutral"|"phase-phase"|"unconfirmed"|"not-applicable" }>;
+}
 interface InvReading {
   device_id: string;
   ts: string;
@@ -52,7 +58,7 @@ export function EquipmentScreen() {
   const { selectedPlant } = useSelectedPlant();
   const insets = useSafeAreaInsets();
 
-  const detail = usePlantDetail<{ devices: DeviceItem[]; inverterReadings: InvReading[] }>(selectedPlant?.id, selectedPlant?.last_ts);
+  const detail = usePlantDetail<{ devices: DeviceItem[]; inverterReadings: InvReading[]; deviceElectrical?: ElectricalSnapshot[] }>(selectedPlant?.id, selectedPlant?.last_ts);
   const devices = detail.data?.devices ?? [];
   const invReadings = detail.data?.inverterReadings ?? [];
   const [now, setNow] = useState(Date.now);
@@ -91,6 +97,7 @@ A lista de dispositivos ainda não está disponível. Confira o último registro
       ) : (
         devices.map((dev) => {
           const latestInv = latestReading(invReadings.filter(r => r.device_id === dev.id));
+          const electrical = detail.data?.deviceElectrical?.find(e => e.deviceId === dev.id);
           const deviceFreshness = readingFreshness(latestInv?.ts, now);
           const deviceFresh = deviceFreshness.state === "fresh";
           const deviceLabel = deviceFresh ? "Registro recente" : deviceFreshness.state === "missing" ? "Sem leitura própria" : "Desatualizado";
@@ -157,6 +164,18 @@ A lista de dispositivos ainda não está disponível. Confira o último registro
                 </View>
               )}
 
+              {electrical && electrical.quantities.length > 0 && (
+                <View style={{gap:4, paddingTop:8}}>
+                  <Text style={{color:palette.text,fontFamily:FONTS.bold,fontSize:13}}>Grandezas elétricas por fase</Text>
+                  <Text style={{color:palette.sub,fontFamily:FONTS.regular,fontSize:12}}>
+                    {electrical.timestampSource==="measurement"?"Medição":electrical.timestampSource==="received"?"Recebimento":"Registro"} · {readingFreshness(electrical.recordedAt,now).text.replace("Última leitura: ","")}
+                  </Text>
+                  {electrical.quantities.map(q => <ListRow key={q.conductor+q.quantity+q.reference}
+                    label={q.quantity==="current"?"Corrente "+q.conductor:q.reference==="phase-neutral"?"Tensão "+q.conductor+"–N":q.reference==="phase-phase"?"Tensão "+q.conductor.split("").join("–"):"Tensão fase "+q.conductor}
+                    subtitle={q.reference==="unconfirmed"?"Referência não informada":undefined}
+                    rightText={`${formatPtBrNumber(q.value,q.unit==="A"?2:1)} ${q.unit}`}/>)}
+                </View>
+              )}
               {dev.kind === "battery" && (
                 <Pressable
                   accessibilityRole="button"

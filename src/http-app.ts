@@ -1,5 +1,6 @@
 import { resolvePlantCapabilities } from "./domain/plant-capabilities.js";
 import { telemetryContractV2 } from "./domain/telemetry-contract.js";
+import { deviceElectricalSnapshot } from "./domain/electrical-phase.js";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -571,6 +572,7 @@ export async function handleRequest(
             latestRawRes,
             dailyRes,
             alertsRes,
+            latestDeviceElectricalRes,
           ] = await Promise.all([
             client.query(
               `SELECT id, provider_device_id, kind, model, serial
@@ -662,6 +664,15 @@ export async function handleRequest(
                LIMIT 50`,
               [plantId]
             ),
+            client.query<{device_id:string;ts:Date;raw:unknown}>(
+              `SELECT d.id AS device_id, r.ts, r.raw
+               FROM monitor.devices d
+               JOIN LATERAL (
+                 SELECT ts, raw FROM monitor.inverter_readings
+                 WHERE device_id=d.id AND plant_id=$1
+                 ORDER BY ts DESC LIMIT 1
+               ) r ON true WHERE d.plant_id=$1 AND d.kind='inverter'`, [plantId]
+            ),
           ]);
 
           const { raw: _latestRaw, ...latest } = latestRawRes.rows[0] ?? {};
@@ -683,6 +694,7 @@ export async function handleRequest(
             latestReading: latestRawRes.rows.length ? latest : null,
             dailyEnergy: dailyRes.rows,
             alerts: alertsRes.rows,
+            latestDeviceElectrical: latestDeviceElectricalRes.rows,
           };
         });
 
@@ -702,7 +714,12 @@ export async function handleRequest(
           ...detail.latestReading,
           telemetry: telemetryContractV2({ ...detail.latestReading, provider, raw: detail.latestRaw }),
         } : null;
-        sendJson(res, 200, { ...detail, plant: { ...plant, has_battery: capabilities.hasBattery, capabilities }, latestReading }, origin);
+        // Only derived electrical quantities leave the API; device raw payloads stay server-side.
+        const { latestDeviceElectrical, ...publicDetail } = detail;
+        const deviceElectrical = latestDeviceElectrical.map(r => deviceElectricalSnapshot(r, provider))
+          .filter(r => r.quantities.length > 0);
+        sendJson(res, 200, { ...publicDetail, plant: { ...plant, has_battery: capabilities.hasBattery, capabilities },
+          latestReading, telemetry: latestReading?.telemetry ?? null, deviceElectrical }, origin);
         return;
       }
 

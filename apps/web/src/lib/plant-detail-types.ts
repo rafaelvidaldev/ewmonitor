@@ -24,7 +24,21 @@ export interface MpptConfigRow {
   label: string | null;
 }
 
+export interface ElectricalSnapshot {
+  deviceId: string;
+  recordedAt: string | null;
+  measuredAt: string | null;
+  receivedAt: string | null;
+  timestampSource: "measurement" | "received" | "unknown";
+  recordState: "recent" | "stale" | "offline" | "missing";
+  quantities: Array<{
+    conductor: "R" | "S" | "T" | "RS" | "ST" | "TR" | "N" | "PE";
+    quantity: "voltage" | "current"; value: number; unit: "V" | "A";
+    reference: "phase-neutral" | "phase-phase" | "unconfirmed" | "not-applicable";
+  }>;
+}
 export interface PlantDetailData {
+  deviceElectrical?: ElectricalSnapshot[];
   telemetry?: TelemetryMetadata | null;
   plant: {
     id: string;
