@@ -52,7 +52,7 @@ function getTvStatus(p: TvPlantRow) {
   if (p.work_mode === "backup" || p.grid_status === "off") {
     return {
       key: "backup",
-      label: "NA BATERIA",
+      label: p.has_battery && p.work_mode === "backup" ? "EM BACKUP" : "SEM REDE",
       sub: "Sem energia da Celesc",
       cardBorder: "border-amber-400/70 bg-amber-500/10",
       dot: "bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.9)] animate-pulse",
@@ -286,7 +286,7 @@ export function TvDashboard({
             <span className="h-4 w-4 rounded-full bg-amber-400 animate-ping" />
             <div>
               <div className="text-xl font-extrabold text-amber-200">
-                ATENÇÃO: {stats.criticalPlants.length} usina(s) em backup ou
+                ATENÇÃO: {stats.criticalPlants.length} usina(s) sem rede ou
                 falha
               </div>
               <div className="text-sm text-amber-100/90 mt-0.5">
