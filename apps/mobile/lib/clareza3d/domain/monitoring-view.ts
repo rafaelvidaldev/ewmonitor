@@ -67,7 +67,9 @@ export interface DailyRow {
 }
 
 export function periodRows<T extends { day: string }>(rows: T[], period: "day" | "month" | "year", today: string): T[] {
-  return rows.filter((r) => period === "day" ? r.day === today : period === "month" ? r.day.startsWith(today.slice(0, 7)) : true);
+  return rows.map(row => ({ ...row, day: String(row.day).slice(0, 10) })).filter(r =>
+    period === "day" ? r.day === today : period === "month" ? r.day.startsWith(today.slice(0, 7)) : true
+  );
 }
 
 /** An observed subtotal is not a complete total. Keep coverage separately. */

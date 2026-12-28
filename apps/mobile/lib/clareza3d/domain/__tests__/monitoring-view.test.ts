@@ -40,6 +40,7 @@ describe("mobile data truth", () => {
       {day:"2026-12-28",generated_kwh:"10",exported_kwh:"0",imported_kwh:"0",consumed_kwh:null},
     ];
     const day = periodRows(rows, "day", "2026-12-28");
+    expect(periodRows([{...rows[1], day:"2026-12-28T00:00:00.000Z"}], "day", "2026-12-28")).toEqual(day);
     expect(completeFlow(day,false)).toEqual({selfUsed:10,exp:0,imp:0});
     expect(completeFlow(day,true)).toEqual({selfUsed:null,exp:0,imp:0});
     expect(completeFlow([{...day[0], exported_kwh:null}],false)).toEqual({selfUsed:null,exp:null,imp:0});

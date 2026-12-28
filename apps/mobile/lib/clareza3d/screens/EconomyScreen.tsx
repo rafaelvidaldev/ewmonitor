@@ -118,7 +118,7 @@ export function EconomyScreen() {
         ) : (
           byDayDesc.map((d) => {
             const val = energyNumber(d.generated_kwh);
-            const [, mm, dd] = d.day.split("-");
+            const [, mm, dd] = String(d.day).slice(0, 10).split("-");
             return (
               <View key={d.day} style={[styles.dayRow, { borderTopColor: palette.line }]}>
                 <Text style={{ fontSize: 13.5, color: palette.text, fontFamily: FONTS.semibold }}>

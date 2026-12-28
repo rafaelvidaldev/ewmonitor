@@ -174,7 +174,7 @@ export default function GenerationScreen() {
             [...monthSlice].reverse().map((d) => {
               const val = energyNumber(d.generated_kwh);
               const pct = Math.max(0, Math.round(((val ?? 0) / maxDailyKwh) * 100));
-              const [, mm, dd] = d.day.split("-");
+              const [, mm, dd] = String(d.day).slice(0, 10).split("-");
               return (
                 <View key={d.day} style={styles.barRow}>
                   <Text style={styles.dayLabel}>

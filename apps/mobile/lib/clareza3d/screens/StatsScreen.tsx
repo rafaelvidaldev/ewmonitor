@@ -86,13 +86,13 @@ export function StatsScreen() {
           {period === "day"
             ? "Gerado hoje"
             : period === "month"
-              ? "Total no mês atual"
-              : "Total no histórico disponível"}
+              ? "Subtotal no mês atual"
+              : "Subtotal do histórico disponível"}
         </Text>
         <Text style={{ fontSize: 32, color: palette.num, fontFamily: FONTS.extrabold }}>
           {formatKwhPtBr(periodTotalKwh, 1)}
         </Text>
-        {period !== "day" && <Text style={{ color: palette.sub, fontSize: 12 }}>Dados registados: {subtotal.count} de {subtotal.total} dias disponíveis. O subtotal pode ser incompleto.</Text>}
+        {period !== "day" && <Text style={{ color: palette.sub, fontSize: 12 }}>Dados registrados: {subtotal.count} de {subtotal.total} dias disponíveis. O subtotal pode ser incompleto.</Text>}
       </Card>
 
       {detail.data && (period === "day" ? (
@@ -192,7 +192,7 @@ export function StatsScreen() {
               {flowBreakdown.exp > 0 && <View style={{ flex: flowBreakdown.exp, height: 12, backgroundColor: FLOW_COLORS.vai_para_rede }}/>}
             </View>
           )}
-          <Text style={{ color: palette.sub, fontSize: 12 }}>Somente grandezas com dados no período completo são mostradas; — indica indisponibilidade.</Text>
+          <Text style={{ color: palette.sub, fontSize: 12 }}>Soma das linhas disponíveis, que pode ser parcial. — indica que a grandeza não foi confirmada em todas essas linhas.</Text>
           <View style={{ gap: 6, marginTop: 4 }}>
             <Text style={{ fontSize: 13, color: palette.sub, fontFamily: FONTS.medium }}>
               Autoconsumo estimado (sem bateria): {formatKwhPtBr(flowBreakdown.selfUsed, 1)}

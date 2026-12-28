@@ -10,7 +10,26 @@ export class UnauthorizedError extends Error {
   }
 }
 
-async function tryRefreshToken(): Promise<string | null> {
+const refreshedTokens = new Map<string, string>();
+let pendingRefresh: { sessionToken: string; promise: Promise<string | null> } | null = null;
+
+function currentTokenFor(token: string): string | null {
+  const stored = localStorage.getItem("ew_token");
+  if (stored === token || stored === refreshedTokens.get(token)) return stored;
+  return null;
+}
+
+async function tryRefreshToken(token: string): Promise<string | null> {
+  const active = currentTokenFor(token);
+  if (!active) return null;
+  if (pendingRefresh?.sessionToken === active) return pendingRefresh.promise;
+  const promise = refreshSession(token, active);
+  pendingRefresh = {sessionToken: active, promise};
+  try { return await promise; }
+  finally { if (pendingRefresh?.promise === promise) pendingRefresh = null; }
+}
+
+async function refreshSession(token: string, active: string): Promise<string | null> {
   try {
     const res = await fetch(`${API_URL}/auth/refresh`, {
       method: "POST",
@@ -18,7 +37,9 @@ async function tryRefreshToken(): Promise<string | null> {
     });
     if (!res.ok) return null;
     const json = (await res.json()) as { token?: string };
-    if (json.token) {
+    if (json.token && currentTokenFor(token) === active) {
+      for (const [original, last] of refreshedTokens) if (last === active) refreshedTokens.set(original,json.token);
+      refreshedTokens.set(token,json.token);
       localStorage.setItem("ew_token", json.token);
       return json.token;
     }
@@ -47,7 +68,8 @@ export async function apiFetch<T>(
 
   let res: Response;
   try {
-    res = await doRequest(token);
+    if (rest.signal?.aborted) throw new DOMException("Request aborted", "AbortError");
+    res = await doRequest(token ? currentTokenFor(token) ?? token : token);
   } catch {
     throw new Error(
       "Não foi possível conectar ao servidor da API. Verifique se o backend está online."
@@ -55,9 +77,9 @@ export async function apiFetch<T>(
   }
 
   // Neon Auth JWTs expire every 15 minutes -> silently refresh using the HttpOnly session cookie
-  if (res.status === 401 && token && !path.startsWith("/auth/")) {
-    const freshToken = await tryRefreshToken();
-    if (freshToken) {
+  if (res.status === 401 && token && !path.startsWith("/auth/") && !rest.signal?.aborted) {
+    const freshToken = await tryRefreshToken(token);
+    if (freshToken && !rest.signal?.aborted) {
       res = await doRequest(freshToken);
     }
   }
@@ -68,7 +90,7 @@ export async function apiFetch<T>(
   };
 
   if (res.status === 401 && !path.startsWith("/auth/")) {
-    localStorage.removeItem("ew_token");
+    if (token && currentTokenFor(token)) localStorage.removeItem("ew_token");
     throw new UnauthorizedError();
   }
 

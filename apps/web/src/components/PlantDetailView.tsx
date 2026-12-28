@@ -2,87 +2,11 @@ import React, { useMemo, useState } from "react";
 import { apiFetch } from "../lib/api";
 import { explainAlert } from "../lib/alert-explain";
 
-export interface MpptPoint {
-  index: number;
-  voltageV: number | null;
-  currentA: number | null;
-  powerW: number | null;
-}
-
-export interface InverterReadingRow {
-  device_id: string;
-  ts: string;
-  ac_power_w: string | null;
-  dc_power_w: string | null;
-  temperature_c: string | null;
-  efficiency_pct: string | null;
-  grid_voltage_v: string | null;
-  mppts: MpptPoint[];
-}
-
-export interface MpptConfigRow {
-  device_id: string;
-  mppt_index: number;
-  connected: boolean;
-  label: string | null;
-}
-
-export interface PlantDetailData {
-  plant: {
-    id: string;
-    name: string;
-    kwp: string | null;
-    kind: "on_grid" | "hybrid";
-    has_battery: boolean;
-    city: string | null;
-    provider?: string | null;
-    system_type?: "on_grid" | "hybrid" | "micro" | null;
-    has_meter?: boolean | null;
-    export_mode?: "zero_export" | "limited" | "unrestricted" | null;
-    export_config_supported?: boolean;
-    capabilities?: { hasBattery: boolean; hasMeter: boolean; microinverter: boolean; exportMode?: "zero_export" | "limited" | "unrestricted" | null };
-  };
-  range: "day" | "week" | "month";
-  devices: Array<{
-    id: string;
-    provider_device_id: string;
-    kind: "inverter" | "battery" | "meter" | "other";
-    model: string | null;
-    serial: string | null;
-  }>;
-  mpptConfigs: MpptConfigRow[];
-  inverterReadings: InverterReadingRow[];
-  readings: Array<{
-    ts: string;
-    pv_w: string | null;
-    load_w: string | null;
-    battery_soc: string | null;
-    grid_voltage_v: string | null;
-    grid_status: string;
-    work_mode: string;
-  }>;
-  latestReading?: PlantDetailData["readings"][number] | null;
-  prevDayReadings?: Array<{ ts: string; pv_w: string | null }>;
-  dailyEnergy: Array<{
-    day: string;
-    generated_kwh: string | null;
-  }>;
-  alerts: Array<{
-    id: string;
-    type: string;
-    severity: "info" | "media" | "alta";
-    status: "aberto" | "reconhecido" | "resolvido";
-    opened_at: string;
-    data: Record<string, unknown>;
-  }>;
-  latestRaw?: {
-    station?: { dataItemMap?: Record<string, unknown> };
-    dataItemMap?: Record<string, unknown>;
-    datas?: Array<{ variable: string; unit?: string; value: string | number | null }>;
-    _ew_timestamp_source?: "measurement" | "received";
-    time?: string;
-  } | null;
-}
+import type { PlantDetailData, MpptConfigRow, InverterReadingRow } from "../lib/plant-detail-types";
+export type { PlantDetailData } from "../lib/plant-detail-types";
+import { MonthlyEnergyReport } from "./MonthlyEnergyReport";
+import { InteractiveTimeChart, type InteractiveTimeChartProps } from "./InteractiveTimeChart";
+import { isRecent, formatRelativeTime, metric, nonNegative, percent, finiteNumber, formatKw } from "../lib/telemetry";
 
 const MPPT_COLORS = [
   "#38BDF8",
@@ -94,356 +18,6 @@ const MPPT_COLORS = [
   "#F97316",
   "#60A5FA",
 ];
-
-interface InteractiveTimeChartProps {
-  title: string;
-  subtitle?: string;
-  series: Array<{
-    id: string;
-    label: string;
-    color: string;
-    dashed?: boolean;
-    points: Array<{ ts: Date; value: number | null }>;
-  }>;
-  unit: string;
-  maxGapMs?: number;
-  dayMode?: boolean;
-}
-
-function InteractiveTimeChart({
-  title,
-  subtitle,
-  series,
-  unit,
-  maxGapMs = 35 * 60_000,
-  dayMode = false,
-}: InteractiveTimeChartProps) {
-  const [zoom, setZoom] = useState<1 | 2 | 4>(1);
-  const [panPct, setPanPct] = useState(0);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-
-  const primary = series[0]?.points ?? [];
-  const validPrimary = useMemo(
-    () => primary.filter((p): p is { ts: Date; value: number } => p.value !== null),
-    [primary]
-  );
-
-  const { windowStartMs, windowEndMs } = useMemo(() => {
-    let minT: number;
-    let maxT: number;
-
-    if (dayMode) {
-      const refDate =
-        validPrimary[validPrimary.length - 1]?.ts ?? new Date();
-      const solarStart = new Date(refDate);
-      solarStart.setHours(5, 30, 0, 0);
-      const solarEnd = new Date(refDate);
-      solarEnd.setHours(19, 30, 0, 0);
-      minT = solarStart.getTime();
-      maxT = solarEnd.getTime();
-
-      for (const s of series) {
-        for (const p of s.points) {
-          if (p.value !== null && p.value > 0.05) {
-            const t = p.ts.getTime();
-            if (t >= minT - 3 * 3600_000 && t < minT) minT = t;
-            if (t <= maxT + 3 * 3600_000 && t > maxT) maxT = t;
-          }
-        }
-      }
-    } else {
-      const allTs: number[] = [];
-      for (const s of series) {
-        for (const p of s.points) {
-          if (p.value !== null) allTs.push(p.ts.getTime());
-        }
-      }
-      if (allTs.length < 2) {
-        return { windowStartMs: 0, windowEndMs: 1 };
-      }
-      minT = Math.min(...allTs);
-      maxT = Math.max(...allTs);
-    }
-
-    const fullSpan = Math.max(60_000, maxT - minT);
-    if (zoom === 1) {
-      return { windowStartMs: minT, windowEndMs: minT + fullSpan };
-    }
-    const winSpan = fullSpan / zoom;
-    const maxStart = minT + (fullSpan - winSpan);
-    const start = minT + (panPct / 100) * (maxStart - minT);
-    return { windowStartMs: start, windowEndMs: start + winSpan };
-  }, [series, validPrimary, dayMode, zoom, panPct]);
-
-  const slicedSeries = useMemo(
-    () =>
-      series.map((s) => ({
-        ...s,
-        points: s.points.filter((p) => {
-          const t = p.ts.getTime();
-          return p.value !== null && t >= windowStartMs && t <= windowEndMs;
-        }) as Array<{ ts: Date; value: number }>,
-      })),
-    [series, windowStartMs, windowEndMs]
-  );
-
-  const visiblePrimary = slicedSeries[0]?.points ?? [];
-  const totalNonNull = useMemo(
-    () => slicedSeries.reduce((acc, s) => acc + s.points.length, 0),
-    [slicedSeries]
-  );
-
-  const maxVal = useMemo(() => {
-    let m = 0.5;
-    for (const s of slicedSeries) {
-      for (const p of s.points) {
-        if (p.value > m) m = p.value;
-      }
-    }
-    return m;
-  }, [slicedSeries]);
-
-  const width = 680;
-  const height = 210;
-  const padL = 44;
-  const padR = 14;
-  const padT = 16;
-  const padB = 26;
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
-  const timeSpanMs = Math.max(1, windowEndMs - windowStartMs);
-
-  const timeToX = (tsMs: number) =>
-    padL + ((tsMs - windowStartMs) / timeSpanMs) * plotW;
-
-  const hoverAnchorPt =
-    hoverIdx !== null ? visiblePrimary[hoverIdx] ?? null : null;
-
-  return (
-    <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-white">{title}</h3>
-          {subtitle && <p className="text-xs text-slate-400">{subtitle}</p>}
-        </div>
-        <div className="flex items-center gap-1.5 text-xs">
-          <span className="text-slate-500 mr-1">Zoom:</span>
-          {([1, 2, 4] as const).map((z) => (
-            <button
-              key={z}
-              onClick={() => {
-                setZoom(z);
-                if (z === 1) setPanPct(0);
-              }}
-              className={`px-2 py-0.5 rounded-md font-medium transition ${
-                zoom === z
-                  ? "bg-sky-500/25 text-sky-300 border border-sky-400/40"
-                  : "bg-white/[0.05] text-slate-400 hover:text-white"
-              }`}
-            >
-              {z}x
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Legend */}
-      <div
-        className={`flex flex-wrap gap-x-3 gap-y-1.5 text-xs ${
-          series.length > 10 ? "max-h-14 overflow-y-auto pr-1" : ""
-        }`}
-      >
-        {series.map((s) => (
-          <span key={s.id} className="inline-flex items-center gap-1.5 text-slate-300">
-            <span
-              className="inline-block w-3 h-0.5 rounded"
-              style={{
-                backgroundColor: s.color,
-                borderTop: s.dashed ? `2px dashed ${s.color}` : undefined,
-              }}
-            />
-            {s.label}
-          </span>
-        ))}
-      </div>
-
-      {validPrimary.length < 2 || totalNonNull < 2 ? (
-        <p className="text-xs text-slate-500 py-10 text-center">
-          Aguardando mais leituras no período selecionado para desenhar o gráfico.
-        </p>
-      ) : (
-        <div className="relative">
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            className="w-full h-52 select-none"
-            onMouseLeave={() => setHoverIdx(null)}
-            onMouseMove={(e) => {
-              if (visiblePrimary.length === 0) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((e.clientX - rect.left) / rect.width) * width;
-              const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
-              const targetMs = windowStartMs + ratio * timeSpanMs;
-              let bestIdx = 0;
-              let bestDiff = Infinity;
-              for (let i = 0; i < visiblePrimary.length; i += 1) {
-                const diff = Math.abs(visiblePrimary[i].ts.getTime() - targetMs);
-                if (diff < bestDiff) {
-                  bestDiff = diff;
-                  bestIdx = i;
-                }
-              }
-              setHoverIdx(bestIdx);
-            }}
-          >
-            {/* Horizontal grid lines */}
-            {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-              const y = padT + plotH * (1 - f);
-              return (
-                <g key={f}>
-                  <line
-                    x1={padL}
-                    y1={y}
-                    x2={width - padR}
-                    y2={y}
-                    stroke="rgba(148,163,184,0.12)"
-                    strokeWidth="1"
-                  />
-                  <text
-                    x={padL - 6}
-                    y={y + 3}
-                    textAnchor="end"
-                    fill="#64748B"
-                    fontSize="10"
-                  >
-                    {(maxVal * f).toFixed(1)}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Lines (splitting segments cleanly across missing gaps so null never drops to zero) */}
-            {slicedSeries.map((s) => {
-              if (s.points.length < 2) return null;
-              const d = s.points
-                .map((p, i) => {
-                  const x = timeToX(p.ts.getTime());
-                  const y = padT + plotH * (1 - p.value / maxVal);
-                  const prev = i > 0 ? s.points[i - 1] : null;
-                  const isGap =
-                    prev !== null &&
-                    p.ts.getTime() - prev.ts.getTime() > maxGapMs;
-                  return `${i === 0 || isGap ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
-                })
-                .join(" ");
-              return (
-                <path
-                  key={s.id}
-                  d={d}
-                  fill="none"
-                  stroke={s.color}
-                  strokeWidth={s.dashed ? 1.8 : 2.4}
-                  strokeDasharray={s.dashed ? "5 4" : undefined}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              );
-            })}
-
-            {/* Hover crosshair */}
-            {hoverAnchorPt && (
-              <line
-                x1={timeToX(hoverAnchorPt.ts.getTime())}
-                y1={padT}
-                x2={timeToX(hoverAnchorPt.ts.getTime())}
-                y2={padT + plotH}
-                stroke="rgba(255,255,255,0.35)"
-                strokeDasharray="3 3"
-              />
-            )}
-
-            {/* X-axis labels */}
-            {(dayMode ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1]).map((frac, idx, arr) => {
-              const labelDate = new Date(windowStartMs + frac * timeSpanMs);
-              const x = padL + frac * plotW;
-              const isLast = idx === arr.length - 1;
-              return (
-                <text
-                  key={idx}
-                  x={x}
-                  y={height - 6}
-                  textAnchor={idx === 0 ? "start" : isLast ? "end" : "middle"}
-                  fill="#64748B"
-                  fontSize="10"
-                >
-                  {dayMode
-                    ? labelDate.toLocaleTimeString("pt-BR", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })
-                    : labelDate.toLocaleString("pt-BR", {
-                        day: "2-digit",
-                        month: "2-digit",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                </text>
-              );
-            })}
-          </svg>
-
-          {/* Interactive Tooltip */}
-          {hoverAnchorPt && (
-            <div className="mt-2 rounded-xl bg-[#070B14]/95 border border-white/10 px-3.5 py-2 text-xs flex flex-wrap items-center gap-4 tabular-nums">
-              <span className="text-slate-400 font-medium">
-                {hoverAnchorPt.ts.toLocaleString("pt-BR")}
-              </span>
-              {slicedSeries.slice(0, 14).map((s) => {
-                let nearest: { ts: Date; value: number } | null = null;
-                let bestDiff = Infinity;
-                const target = hoverAnchorPt.ts.getTime();
-                for (const pt of s.points) {
-                  const diff = Math.abs(pt.ts.getTime() - target);
-                  if (diff < bestDiff) {
-                    bestDiff = diff;
-                    nearest = pt;
-                  }
-                }
-                if (!nearest || bestDiff > maxGapMs) return null;
-                return (
-                  <span key={s.id} className="inline-flex items-center gap-1.5">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: s.color }}
-                    />
-                    <span className="text-slate-300">{s.label}:</span>
-                    <strong className="text-white">
-                      {nearest.value.toFixed(2)} {unit}
-                    </strong>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Pan slider when zoomed */}
-          {zoom > 1 && (
-            <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">
-              <span>Navegar no tempo:</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={panPct}
-                onChange={(e) => setPanPct(Number(e.target.value))}
-                className="flex-1 accent-sky-400"
-              />
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
 
 export function PlantDetailView({
   detail,
@@ -546,17 +120,13 @@ export function PlantDetailView({
       arr.push(r);
       map.set(r.device_id, arr);
     }
+    for (const rows of map.values()) rows.sort((a,b)=>Date.parse(a.ts)-Date.parse(b.ts));
     return map;
   }, [detail.inverterReadings]);
 
   // Power series (filter null collector gaps so missing telemetry never draws fake spikes to 0)
   const plantPowerSeries = useMemo(() => {
-    const currentPoints = detail.readings
-      .filter((r) => r.pv_w !== null && r.pv_w !== undefined)
-      .map((r) => ({
-        ts: new Date(r.ts),
-        value: Number(r.pv_w) / 1000,
-      }));
+    const currentPoints = detail.readings.map(r=>({ts:new Date(r.ts),value:nonNegative(r.pv_w) === null ? null : nonNegative(r.pv_w)! / 1000}));
     const list: InteractiveTimeChartProps["series"] = [
       {
         id: "current",
@@ -573,10 +143,9 @@ export function PlantDetailView({
 
     if (range === "day" && (detail.prevDayReadings?.length ?? 0) >= 2) {
       const prevPoints = detail.prevDayReadings!
-        .filter((r) => r.pv_w !== null && r.pv_w !== undefined)
         .map((r) => ({
           ts: new Date(new Date(r.ts).getTime() + 24 * 3600 * 1000),
-          value: Number(r.pv_w) / 1000,
+          value: nonNegative(r.pv_w) === null ? null : nonNegative(r.pv_w)! / 1000,
         }));
       if (prevPoints.length >= 2) {
         list.push({
@@ -611,92 +180,20 @@ export function PlantDetailView({
           const m = (r.mppts ?? []).find((x) => x.index === idx);
           return {
             ts: new Date(r.ts),
-            value: m?.powerW !== null && m?.powerW !== undefined ? Number(m.powerW) / 1000 : null,
+            value: nonNegative(m?.powerW) === null ? null : nonNegative(m?.powerW)! / 1000,
           };
         }),
       }));
   }, [readingsByDevice, activeDeviceId]);
 
-  const latest = detail.latestReading ?? detail.readings[detail.readings.length - 1];
-  const isRecent = (ts: string | undefined) => {
-    const age = ts ? Date.now() - new Date(ts).getTime() : NaN;
-    return Number.isFinite(age) && age >= -5 * 60_000 && age < 10 * 60_000;
-  };
-  const latestAge = latest?.ts ? Math.max(0, Math.floor((Date.now() - new Date(latest.ts).getTime()) / 60_000)) : null;
+  const latest = detail.latestReading === undefined ? detail.readings[detail.readings.length - 1] : detail.latestReading;
   const recent = isRecent(latest?.ts);
   const hasBattery = Boolean(detail.plant.capabilities?.hasBattery || detail.plant.has_battery || detail.devices.some(d => d.kind === "battery"));
   const hasMeter = detail.plant.capabilities?.hasMeter ?? (detail.plant.has_meter === true || detail.devices.some(d => d.kind === "meter"));
   const isMicro = detail.plant.capabilities?.microinverter ?? (detail.plant.system_type === "micro" || detail.plant.provider === "hoymiles");
   const exportMode = detail.plant.capabilities?.exportMode ?? detail.plant.export_mode ?? null;
-  const latestWithPv = useMemo(() => {
-    for (let i = detail.readings.length - 1; i >= 0; i -= 1) {
-      if (detail.readings[i]?.pv_w !== null && detail.readings[i]?.pv_w !== undefined) {
-        return detail.readings[i];
-      }
-    }
-    return null;
-  }, [detail.readings]);
-
-  const latestWithVoltage = useMemo(() => {
-    for (let i = detail.readings.length - 1; i >= 0; i -= 1) {
-      if (
-        detail.readings[i]?.grid_voltage_v !== null &&
-        detail.readings[i]?.grid_voltage_v !== undefined
-      ) {
-        return detail.readings[i];
-      }
-    }
-    return null;
-  }, [detail.readings]);
-
-  const inverterAggregateKpi = useMemo(() => {
-    if (inverters.length === 0) return { acPowerW: null, gridVoltageV: null };
-    let acSum = 0;
-    let hasAc = false;
-    let voltSum = 0;
-    let voltCount = 0;
-    for (const inv of inverters) {
-      const list = readingsByDevice.get(inv.id) ?? [];
-      const lastInv = list[list.length - 1];
-      if (!lastInv || !isRecent(lastInv.ts)) continue;
-      if (lastInv.ac_power_w !== null && lastInv.ac_power_w !== undefined) {
-        acSum += Number(lastInv.ac_power_w);
-        hasAc = true;
-      }
-      if (lastInv.grid_voltage_v !== null && lastInv.grid_voltage_v !== undefined) {
-        voltSum += Number(lastInv.grid_voltage_v);
-        voltCount += 1;
-      }
-    }
-    return {
-      acPowerW: hasAc ? acSum : null,
-      gridVoltageV: inverters.length === 1 && voltCount === 1 ? voltSum : null,
-    };
-  }, [inverters, readingsByDevice]);
-
-  const pvDisplayW =
-    latest?.pv_w !== null && latest?.pv_w !== undefined
-      ? Number(latest.pv_w)
-      : isRecent(latestWithPv?.ts) && latestWithPv?.pv_w !== null && latestWithPv?.pv_w !== undefined
-        ? Number(latestWithPv.pv_w)
-        : inverterAggregateKpi.acPowerW;
-  const pvFallbackHint =
-    latest?.pv_w === null && isRecent(latestWithPv?.ts) && latestWithPv?.ts
-      ? `Última leitura às ${new Date(latestWithPv.ts).toLocaleTimeString("pt-BR", {
-          hour: "2-digit",
-          minute: "2-digit",
-        })}`
-      : latest?.pv_w === null && inverterAggregateKpi.acPowerW !== null
-        ? "Soma AC dos inversores"
-        : null;
-
-  const gridVoltageDisplay =
-    latest?.grid_voltage_v !== null && latest?.grid_voltage_v !== undefined
-      ? Number(latest.grid_voltage_v)
-      : isRecent(latestWithVoltage?.ts) && latestWithVoltage?.grid_voltage_v !== null &&
-          latestWithVoltage?.grid_voltage_v !== undefined
-        ? Number(latestWithVoltage.grid_voltage_v)
-        : inverterAggregateKpi.gridVoltageV;
+  const pvDisplayW = nonNegative(latest?.pv_w);
+  const gridVoltageDisplay = nonNegative(latest?.grid_voltage_v);
   const phaseMeasurements = recent && detail.plant.provider === "foxess" && Array.isArray(detail.latestRaw?.datas)
     ? (["R", "S", "T"] as const).flatMap(phase => {
         const read = (variable: string, unit: string) => {
@@ -712,13 +209,10 @@ export function PlantDetailView({
   const dailySlice = detail.dailyEnergy.slice(
     range === "week" ? -7 : range === "month" ? -30 : -14
   );
-  const maxKwh = Math.max(
-    1,
-    ...dailySlice.map((d) => Number(d.generated_kwh ?? 0))
-  );
+  const maxKwh = Math.max(1, ...dailySlice.map(d=>nonNegative(d.generated_kwh) ?? 0));
 
   return (
-    <section className="space-y-6">
+    <section className="space-y-6 min-w-0">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
@@ -729,7 +223,7 @@ export function PlantDetailView({
             ← Voltar para Usinas
           </button>
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-3xl font-extrabold tracking-tight text-white">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white break-words">
               {detail.plant.name}
             </h2>
             {detail.plant.kwp && (
@@ -743,9 +237,9 @@ export function PlantDetailView({
             {(exportMode === "zero_export" || exportMode === "limited") && <span className="px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20 text-xs text-sky-200">{exportMode === "zero_export" ? "Grid zero configurado" : "Exportação limitada"}</span>}
           </div>
           <p className={recent ? "text-xs text-slate-400" : "text-xs text-amber-300"}>
-            {latestAge === null || !Number.isFinite(latestAge) ? "Sem dados de coleta" : `Último registro: há ${latestAge < 60 ? latestAge + " min" : latestAge < 1440 ? Math.floor(latestAge/60) + " h" : Math.floor(latestAge/1440) + " d"}${recent ? "" : " · dados desatualizados"}`}
+            {latest?.ts ? `Último registro: ${formatRelativeTime(latest.ts)}${recent ? "" : " · dados indisponíveis como atuais"}` : "Sem dados de coleta"}
           </p>
-          {detail.plant.provider === "foxess" && (detail.latestRaw?._ew_timestamp_source === "received" || (!detail.latestRaw?._ew_timestamp_source && !detail.latestRaw?.time)) && <p className="text-xs text-slate-400">Horário de recebimento; horário de medição não informado pelo fabricante.</p>}
+          {detail.telemetry?.timestampSource === "received" ? <p className="text-xs text-slate-300">Recebimento confirmado; horário de medição não informado pelo fabricante.</p> : detail.telemetry?.timestampSource === "unknown" ? <p className="text-xs text-slate-300">Origem do horário não confirmada pelo fabricante.</p> : detail.plant.provider === "foxess" && (detail.latestRaw?._ew_timestamp_source === "received" || (!detail.latestRaw?._ew_timestamp_source && !detail.latestRaw?.time)) && <p className="text-xs text-slate-400">Horário de recebimento; horário de medição não informado pelo fabricante.</p>}
           {detail.plant.city && (
             <p className="text-sm text-slate-400">{detail.plant.city}</p>
           )}
@@ -762,6 +256,7 @@ export function PlantDetailView({
           ).map(([r, label]) => (
             <button
               key={r}
+              aria-pressed={range === r}
               onClick={() => onRangeChange(r)}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
                 range === r
@@ -787,13 +282,10 @@ export function PlantDetailView({
       {/* Top KPIs */}
       <div className="grid grid-cols-2 md:grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4 tabular-nums">
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
-          <p className="text-xs text-slate-400">Potência PV Agora</p>
+          <p className="text-xs text-slate-400">Potência FV registrada</p>
           <p className="text-2xl font-bold text-sky-400 mt-1">
-            {recent && pvDisplayW !== null ? `${(pvDisplayW / 1000).toFixed(2)} kW` : "—"}
+            {recent && pvDisplayW !== null ? `${formatKw(pvDisplayW)}` : "—"}
           </p>
-          {recent && pvFallbackHint && (
-            <p className="text-[11px] text-slate-400 mt-0.5">{pvFallbackHint}</p>
-          )}
         </div>
         {(hasMeter || gridVoltageDisplay !== null || (latest?.grid_status === "on" || latest?.grid_status === "off")) && (
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
@@ -801,16 +293,14 @@ export function PlantDetailView({
           <p className="text-2xl font-bold text-white mt-1">
             {recent && gridVoltageDisplay !== null && Number.isFinite(gridVoltageDisplay) ? `${gridVoltageDisplay.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} V` : "—"}
           </p>
-          <p className="text-xs text-slate-400 mt-1">{recent && latest?.grid_status === "on" ? "Rede disponível" : recent && latest?.grid_status === "off" ? "Rede indisponível" : "Estado da rede não informado"}</p>
+          <p className="text-xs text-slate-400 mt-1">{recent && (!detail.telemetry || detail.telemetry.operational.current) && latest?.grid_status === "on" ? "Rede disponível" : recent && (!detail.telemetry || detail.telemetry.operational.current) && latest?.grid_status === "off" ? "Rede indisponível" : "Estado da rede não informado"}</p>
         </div>
         )}
         {hasBattery && (
         <div className="rounded-2xl bg-[#0F172A]/85 backdrop-blur-md border border-white/[0.08] p-5">
           <p className="text-xs text-slate-400">Bateria</p>
           <p className="text-2xl font-bold text-emerald-400 mt-1">
-            {recent && latest?.battery_soc !== null && latest?.battery_soc !== undefined
-              ? `${Math.round(Number(latest.battery_soc))}%`
-              : "—"}
+            {recent ? metric(percent(latest?.battery_soc), "%", 0) : "—"}
           </p>
         </div>
         )}
@@ -840,14 +330,16 @@ export function PlantDetailView({
         </select>
       </details>}
 
+      <MonthlyEnergyReport days={detail.dailyEnergy} plantName={detail.plant.name} timezone={detail.plant.timezone} installedKwp={detail.plant.kwp} />
+
       {/* Charts Grid */}
       <div className="grid xl:grid-cols-2 gap-6">
         <InteractiveTimeChart
           title="Série Temporal de Potência"
           subtitle={
             range === "day"
-              ? "Hoje vs dia anterior (janela solar 05h30–19h30). Passe o mouse para inspecionar."
-              : "Passe o mouse para ver valores exatos e use o zoom para inspecionar quedas."
+              ? "Hoje vs dia anterior (horário do navegador). Toque ou use o controle para inspecionar."
+              : "Use o controle para inspecionar registros e zoom para ampliar o período."
           }
           series={plantPowerSeries}
           unit="kW"
@@ -863,12 +355,12 @@ export function PlantDetailView({
 
         {mpptSeries.some(series => series.points.length > 0) && <div className="space-y-2">
           {inverters.length > 1 && (
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-400">Inversor no gráfico de MPPTs:</span>
               <select
                 value={activeDeviceId}
                 onChange={(e) => setSelectedDeviceId(e.target.value)}
-                className="rounded-lg bg-[#0F172A] border border-white/10 px-2.5 py-1 text-slate-200"
+                aria-label="Inversor no gráfico de MPPT" className="max-w-full rounded-lg bg-[#0F172A] border border-white/10 px-2.5 py-2 text-slate-200"
               >
                 {inverters.map((inv, i) => (
                   <option key={inv.id} value={inv.id}>
@@ -913,6 +405,7 @@ export function PlantDetailView({
           {inverters.map((inv, idx) => {
             const devReadings = readingsByDevice.get(inv.id) ?? [];
             const lastInv = devReadings[devReadings.length - 1];
+            const invRecent = isRecent(lastInv?.ts);
             const mpptIndices = new Set<number>();
             for (const m of lastInv?.mppts ?? []) mpptIndices.add(m.index);
             for (const c of detail.mpptConfigs) {
@@ -934,24 +427,19 @@ export function PlantDetailView({
                       SN: {inv.serial ?? inv.provider_device_id}
                     </p>
                   </div>
+                  <p className={`text-xs ${invRecent ? "text-slate-300" : "text-amber-300"}`}>Último registro: {formatRelativeTime(lastInv?.ts)}{invRecent ? "" : " · dados antigos ou ausentes"}</p>
                   <div className="flex flex-wrap gap-3 text-xs">
                     <span className="px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-300 font-semibold">
                       AC:{" "}
-                      {lastInv?.ac_power_w
-                        ? `${(Number(lastInv.ac_power_w) / 1000).toFixed(2)} kW`
-                        : "—"}
+                      {invRecent ? metric(lastInv?.ac_power_w, "kW", 2, 1000) : "—"}
                     </span>
                     <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] text-slate-200">
                       Temp:{" "}
-                      {lastInv?.temperature_c
-                        ? `${Number(lastInv.temperature_c).toFixed(1)} °C`
-                        : "—"}
+                      {invRecent ? metric(lastInv?.temperature_c, "°C", 1, 1) : "—"}
                     </span>
                     <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] text-slate-200">
                       Rede:{" "}
-                      {lastInv?.grid_voltage_v
-                        ? `${Number(lastInv.grid_voltage_v).toFixed(0)} V`
-                        : "—"}
+                      {invRecent ? metric(lastInv?.grid_voltage_v, "V", 0, 1) : "—"}
                     </span>
                   </div>
                 </div>
@@ -974,7 +462,7 @@ export function PlantDetailView({
                       </thead>
                       <tbody className="divide-y divide-white/[0.05]">
                         {sortedIndices.map((mIdx) => {
-                          const reading = (lastInv?.mppts ?? []).find(
+                          const reading = (invRecent ? lastInv?.mppts ?? [] : []).find(
                             (m) => m.index === mIdx
                           );
                           const cfg = mpptCfgMap.get(`${inv.id}::${mIdx}`);
@@ -1039,9 +527,10 @@ export function PlantDetailView({
                 )}
 
                 {/* Add manual disconnected entry (e.g. inverter with 28 inputs where 25..28 are unused) */}
-                <div className="pt-2 border-t border-white/[0.06] flex items-center gap-2 text-xs">
+                <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center gap-2 text-xs">
                   <input
                     type="number"
+                    aria-label="Número da entrada MPPT"
                     min={1}
                     max={64}
                     placeholder="Nº entrada (ex: 4)"
@@ -1078,7 +567,7 @@ export function PlantDetailView({
             {hoverDayIdx !== null && dailySlice[hoverDayIdx] && (
               <span className="text-xs text-emerald-300 font-semibold">
                 {dailySlice[hoverDayIdx].day}:{" "}
-                {Number(dailySlice[hoverDayIdx].generated_kwh ?? 0).toFixed(1)} kWh
+                {metric(nonNegative(dailySlice[hoverDayIdx].generated_kwh), "kWh", 1)}
               </span>
             )}
           </div>
@@ -1087,8 +576,8 @@ export function PlantDetailView({
           ) : (
             <div className="space-y-2">
               {dailySlice.map((d, i) => {
-                const val = Number(d.generated_kwh ?? 0);
-                const pct = Math.max(3, Math.round((val / maxKwh) * 100));
+                const val = nonNegative(d.generated_kwh);
+                const pct = val === null ? 0 : Math.round((val / maxKwh) * 100);
                 return (
                   <div
                     key={d.day}
@@ -1104,7 +593,7 @@ export function PlantDetailView({
                       />
                     </div>
                     <span className="w-16 text-right font-semibold text-slate-200">
-                      {val.toFixed(1)} kWh
+                      {metric(val, "kWh", 1)}
                     </span>
                   </div>
                 );

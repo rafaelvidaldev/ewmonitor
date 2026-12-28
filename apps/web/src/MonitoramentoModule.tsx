@@ -11,6 +11,10 @@ import {
   type AlertParamsShape,
 } from "./components/ParamsPanel";
 import { explainAlert } from "./lib/alert-explain";
+import type { TabId, SortKey, ProviderAccount, IntegrationLog, PlantRow, AlertRow, HealthSummary } from "./lib/monitor-types";
+import { formatKw, formatRelativeTime, getPlantStatusMeta, nonNegative, metric, percent, getFreshness, latestRecordLabel } from "./lib/telemetry";
+import { usePlantDetail } from "./lib/usePlantDetail";
+import { AlertModePanel } from "./components/AlertModePanel";
 
 /**
  * Metadata for registering this module in ApexSol's Module Gate (off by default).
@@ -20,185 +24,6 @@ export const MONITORAMENTO_MODULE_GATE = {
   name: "Monitoramento Solar",
   enabledByDefault: false,
 } as const;
-
-type TabId =
-  | "usinas"
-  | "alertas"
-  | "saude"
-  | "integracoes"
-  | "clientes"
-  | "parametros";
-
-type SortKey = "priority" | "pv" | "today" | "name";
-
-interface ProviderAccount {
-  id: string;
-  tenant_id: string;
-  provider: string;
-  label: string;
-  base_url: string | null;
-  has_credentials: boolean;
-  status: "ok" | "erro" | "limite";
-  last_ok_at: string | null;
-  last_error: string | null;
-  plant_count?: number;
-}
-
-interface IntegrationLog {
-  id: string;
-  ts: string;
-  endpoint: string;
-  ok: boolean;
-  http_status: number | null;
-  message: string | null;
-  account_label: string;
-  provider: string;
-}
-
-interface PlantRow {
-  id: string;
-  name: string;
-  kwp: string | null;
-  kind: "on_grid" | "hybrid";
-  has_battery: boolean;
-  city: string | null;
-  provider: string | null;
-  last_ts: string | null;
-  pv_w: string | null;
-  load_w: string | null;
-  grid_w: string | null;
-  battery_w: string | null;
-  battery_soc: string | null;
-  grid_voltage_v: string | null;
-  grid_status: string | null;
-  work_mode: string | null;
-  today_kwh: string | null;
-  month_kwh?: string | null;
-  total_kwh?: string | null;
-  device_count?: number;
-  open_alert_count?: number;
-  has_critical_alert?: boolean;
-  property_type?: "casa" | "solo" | "galpao";
-  system_type?: "on_grid" | "hybrid" | "micro";
-  has_meter?: boolean | null;
-}
-
-interface AlertRow {
-  id: string;
-  plant_id: string | null;
-  plant_name?: string | null;
-  plant_city?: string | null;
-  type: string;
-  severity: "info" | "media" | "alta";
-  status: "aberto" | "reconhecido" | "resolvido";
-  opened_at: string;
-  resolved_at: string | null;
-  data: Record<string, unknown>;
-}
-
-interface HealthSummary {
-  lastCollectionAt?: string | null;
-  offlinePlants: Array<{
-    id: string;
-    name: string;
-    city: string | null;
-    last_ts: string | null;
-  }>;
-  erroredAccounts: Array<{
-    id: string;
-    provider: string;
-    label: string;
-    status: string;
-    last_error: string | null;
-  }>;
-  regionalAlerts: Array<{
-    id: string;
-    severity: string;
-    status: string;
-    opened_at: string;
-    data: Record<string, unknown>;
-  }>;
-}
-
-function formatKw(watts: string | number | null | undefined): string {
-  if (watts === null || watts === undefined || watts === "") return "—";
-  const n = Number(watts);
-  if (!Number.isFinite(n)) return "—";
-  return `${(n / 1000).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kW`;
-}
-
-function formatRelativeTime(iso: string | null): string {
-  if (!iso || !Number.isFinite(new Date(iso).getTime())) return "sem leitura";
-  if (new Date(iso).getTime() > Date.now() + 5 * 60_000) return "horário inválido";
-  const diffMin = Math.max(
-    0,
-    Math.round((Date.now() - new Date(iso).getTime()) / 60_000)
-  );
-  if (diffMin < 1) return "agora";
-  if (diffMin < 60) return `há ${diffMin} min`;
-  const hours = Math.floor(diffMin / 60);
-  if (hours < 24) return `há ${hours}h`;
-  return `há ${Math.floor(hours / 24)}d ${hours % 24}h`;
-}
-
-function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "last_ts" | "has_battery">) {
-  const ts = p.last_ts ? new Date(p.last_ts).getTime() : NaN;
-  if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || Date.now() - ts >= 10 * 60_000) {
-    return {
-      key: "offline", label: p.last_ts && Number.isFinite(ts) ? "Desatualizado" : "Sem dados",
-      sublabel: p.last_ts && Number.isFinite(ts) ? `Último registro ${formatRelativeTime(p.last_ts)}` : "Nenhuma leitura válida",
-      dotClass: "bg-slate-500", badgeClass: "bg-slate-800/90 text-slate-300 ring-1 ring-white/10", priority: 3,
-    };
-  }
-  if (p.work_mode === "backup" || p.grid_status === "off") {
-    return {
-      key: "backup",
-      label: p.has_battery && p.work_mode === "backup" ? "Em backup" : "Sem rede",
-      sublabel: "Sem energia da rede elétrica",
-      dotClass: "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)] animate-pulse",
-      badgeClass: "bg-amber-500/12 text-amber-300 ring-1 ring-amber-500/30",
-      priority: 0,
-    };
-  }
-  if (p.work_mode === "fault") {
-    return {
-      key: "fault",
-      label: "Falha",
-      sublabel: "Atenção necessária",
-      dotClass: "bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)] animate-pulse",
-      badgeClass: "bg-rose-500/12 text-rose-300 ring-1 ring-rose-500/30",
-      priority: 1,
-    };
-  }
-  if (p.work_mode === "normal") {
-    return {
-      key: "normal",
-      label: "Online",
-      sublabel: "Operação normal",
-      dotClass: "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.55)]",
-      badgeClass: "bg-emerald-500/12 text-emerald-300 ring-1 ring-emerald-500/25",
-      priority: 2,
-    };
-  }
-  if (p.work_mode === "offline") {
-    return {
-      key: "offline",
-      label: "Sem sinal",
-      sublabel: "Sem comunicação",
-      dotClass: "bg-slate-500",
-      badgeClass: "bg-slate-800/90 text-slate-300 ring-1 ring-white/10",
-      priority: 3,
-    };
-  }
-  return {
-    key: "none",
-    label: "Estado desconhecido",
-    sublabel: "Leitura recente; estado não informado",
-    dotClass: "bg-slate-600",
-    badgeClass: "bg-slate-900 text-slate-400 ring-1 ring-white/10",
-    priority: 4,
-  };
-}
 
 export function MonitoramentoModule() {
   const [token, setToken] = useState<string | null>(() =>
@@ -210,6 +35,13 @@ export function MonitoramentoModule() {
   const [tab, setTab] = useState<TabId>("usinas");
 
   const [tenantId, setTenantId] = useState<string>("");
+  const [memberships, setMemberships] = useState<Array<{tenant_id:string; role:string}>>([]);
+  const tenantRef = useRef(tenantId);
+  tenantRef.current = tenantId;
+  const [tenantDataId, setTenantDataId] = useState("");
+  const tenantRequest = useRef<AbortController | null>(null);
+  const scopedRole = memberships.find(m=>m.tenant_id===tenantId)?.role;
+  const staffTenant = scopedRole === "admin" || scopedRole === "tecnico";
   const [userEmail, setUserEmail] = useState<string>("");
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
   const [logs, setLogs] = useState<IntegrationLog[]>([]);
@@ -241,9 +73,10 @@ export function MonitoramentoModule() {
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [collecting, setCollecting] = useState(false);
+  const collectingRef = useRef(false);
   const [autoCollectEnabled, setAutoCollectEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem("ew_auto_collect");
-    return saved === null ? true : saved === "1";
+    return saved === "1";
   });
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [tvMode, setTvMode] = useState<boolean>(() => {
@@ -254,8 +87,7 @@ export function MonitoramentoModule() {
   // Selected plant full-page detail
   const [selectedPlantId, setSelectedPlantId] = useState<string | null>(null);
   const [detailRange, setDetailRange] = useState<"day" | "week" | "month">("day");
-  const [plantDetail, setPlantDetail] = useState<PlantDetailData | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const { detail: plantDetail, loading: loadingDetail, error: detailError, reload: loadPlantDetail } = usePlantDetail(token, selectedPlantId, detailRange);
 
   // Filters, view mode & sorting
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
@@ -326,25 +158,21 @@ export function MonitoramentoModule() {
       setAlertsReady(true);
       setAlertsUnavailable(false);
     }, () => setAlertsUnavailable(true));
-    const healthTask = request<HealthSummary>("/api/health-summary", r => { setHealth(r); setHealthReady(true); }, () => setHealthReady(true));
+    const healthTask = request<HealthSummary>("/api/health-summary", r => { setHealth(r); setHealthReady(true); }, () => { setHealth(null); setHealthReady(true); });
     const identity = request<{ email: string; memberships: Array<{ tenant_id: string; role: string }> }>("/api/me", me => {
       setUserEmail(me.email ?? "");
-      setTenantId(me.memberships?.[0]?.tenant_id ?? "");
+      const staff = (me.memberships ?? []).filter(m=>m.role==="admin" || m.role==="tecnico");
+      setMemberships(staff);
+      const next = staff.find(m=>m.tenant_id===tenantRef.current)?.tenant_id ?? staff[0]?.tenant_id ?? "";
+      tenantRef.current = next; setTenantId(next);
     });
     const promise = (async () => {
       await primary;
       if (!active()) return;
-      setLoadingCustomers(true);
       await Promise.all([
         alertTask, healthTask, identity,
-        request<{ params: AlertParamsShape }>("/api/alert-params", r => setAlertParams(r.params)),
         request<{ accounts: ProviderAccount[] }>("/api/integrations", r => setAccounts(r.accounts)),
         request<{ logs: IntegrationLog[] }>("/api/integrations/logs", r => setLogs(r.logs)),
-        request<{ customers: CustomerItem[] }>("/api/customers", r => {
-          setCustomers(r.customers ?? []);
-          setCustomersError(null);
-        }, err => setCustomersError(err instanceof Error ? err.message : "Falha ao carregar clientes."))
-          .finally(() => { if (active()) setLoadingCustomers(false); }),
       ]);
     })().finally(() => {
       if (inFlight.current?.promise === promise) inFlight.current = null;
@@ -365,69 +193,69 @@ export function MonitoramentoModule() {
     return () => window.clearInterval(refreshTimer);
   }, [token, loadAll]);
 
-  // Automatic background collection every 5 minutes (respects server-side cadence & advisory lock)
+  // Explicitly enabled auxiliary collection only; continuous collector is server-side.
   useEffect(() => {
-    if (!token || !autoCollectEnabled) return;
+    if (!token || !tenantId || !staffTenant || !autoCollectEnabled) return;
     let cancelled = false;
-
+    let controller: AbortController | null = null;
     const triggerAutoCollect = async () => {
-      if (cancelled || collecting) return;
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 290_000);
+      if (cancelled || collectingRef.current || document.visibilityState !== "visible") return;
+      collectingRef.current = true;
+      controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller?.abort(), 290_000);
       try {
         setCollecting(true);
-        const res = await apiFetch<{
-          readingsUpserted: number;
-          accountsSkippedByCadence?: number;
-          skippedBecauseRunning?: boolean;
-        }>("/api/collect-now", {
-          method: "POST",
-          token,
-          signal: controller.signal,
-          body: JSON.stringify({ force: false }),
+        const res = await apiFetch<{ readingsUpserted: number }>("/api/collect-now", {
+          method: "POST", token, signal: controller.signal,
+          body: JSON.stringify({ tenantId, force: false }),
         });
-        if (!cancelled && res.readingsUpserted > 0) {
-          await loadAll(token);
-        }
+        if (!cancelled && sessionRef.current === token && res.readingsUpserted > 0) await loadAll(token);
       } catch {
-        // Silent background error; user can inspect logs or click manual collect
+        if (!cancelled && sessionRef.current === token) setStatusMessage("Coleta auxiliar não concluída; consulte a saúde das integrações.");
       } finally {
         window.clearTimeout(timeoutId);
-        if (!cancelled) setCollecting(false);
+        controller = null;
+        collectingRef.current = false;
+        if (sessionRef.current === token) setCollecting(false);
       }
     };
-
-    const initialTimer = window.setTimeout(() => {
-      void triggerAutoCollect();
-    }, 4_000);
-    const intervalTimer = window.setInterval(() => {
-      void triggerAutoCollect();
-    }, 5 * 60_000);
-
+    const initialTimer = window.setTimeout(() => void triggerAutoCollect(), 4_000);
+    const intervalTimer = window.setInterval(() => void triggerAutoCollect(), 5 * 60_000);
     return () => {
       cancelled = true;
+      controller?.abort();
       window.clearTimeout(initialTimer);
       window.clearInterval(intervalTimer);
     };
-  }, [token, autoCollectEnabled, loadAll]);
+  }, [token, tenantId, staffTenant, autoCollectEnabled, loadAll]);
+
+  // Scoped resources cannot overwrite another tenant's configuration or customers.
+  const loadTenantData = useCallback(async () => {
+    if (!token || !tenantId || tenantRef.current !== tenantId) return;
+    tenantRequest.current?.abort();
+    const controller = new AbortController();
+    tenantRequest.current = controller;
+    const active = () => !controller.signal.aborted && tenantRequest.current === controller && sessionRef.current === token && tenantRef.current === tenantId;
+    const timeout = window.setTimeout(()=>controller.abort(),25_000);
+    setLoadingCustomers(true);
+    const suffix = `?tenantId=${encodeURIComponent(tenantId)}`;
+    const customersTask = apiFetch<{customers:CustomerItem[]}>("/api/customers"+suffix,{token,signal:controller.signal})
+      .then(res=>{if(active()){setCustomers(res.customers ?? []);setCustomersError(null);setTenantDataId(tenantId);}})
+      .catch(err=>{if(active())setCustomersError(err instanceof Error ? err.message : "Erro ao carregar clientes.");});
+    const paramsTask = apiFetch<{params:AlertParamsShape}>("/api/alert-params"+suffix,{token,signal:controller.signal})
+      .then(res=>{if(active()){setAlertParams(res.params);setTenantDataId(tenantId);}})
+      .catch(()=>{if(active())setAlertParams(null);});
+    await Promise.all([customersTask,paramsTask]);
+    window.clearTimeout(timeout);
+    if (active()) setLoadingCustomers(false);
+  }, [token,tenantId]);
 
   useEffect(() => {
-    if (!token || tab !== "clientes") return;
-    setLoadingCustomers(true);
-    apiFetch<{ customers: CustomerItem[] }>("/api/customers", { token })
-      .then((r) => {
-        setCustomers(r.customers ?? []);
-        setCustomersError(null);
-      })
-      .catch((err) => {
-        setCustomersError(
-          err instanceof Error
-            ? err.message
-            : "Falha ao carregar lista de clientes."
-        );
-      })
-      .finally(() => setLoadingCustomers(false));
-  }, [token, tab]);
+    setCustomers([]); setAlertParams(null); setTenantDataId(""); setCustomersError(null);
+    void loadTenantData();
+    return () => { tenantRequest.current?.abort(); tenantRequest.current = null; };
+  },[loadTenantData]);
+
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -438,29 +266,6 @@ export function MonitoramentoModule() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selectedPlantId]);
-
-  const loadPlantDetail = useCallback(async () => {
-    if (!token || !selectedPlantId) {
-      setPlantDetail(null);
-      return;
-    }
-    setLoadingDetail(true);
-    try {
-      const d = await apiFetch<PlantDetailData>(
-        `/api/plants/${selectedPlantId}?range=${detailRange}`,
-        { token }
-      );
-      setPlantDetail(d);
-    } catch {
-      setPlantDetail(null);
-    } finally {
-      setLoadingDetail(false);
-    }
-  }, [token, selectedPlantId, detailRange]);
-
-  useEffect(() => {
-    void loadPlantDetail();
-  }, [loadPlantDetail]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -474,6 +279,9 @@ export function MonitoramentoModule() {
         throw new Error("Não foi possível obter o token JWT do Neon Auth.");
       }
       localStorage.setItem("ew_token", res.token);
+      setCollecting(false);
+      setTenantId("");
+      setMemberships([]);
       setPlants([]);
       setAlerts([]);
       setHealth(null);
@@ -502,7 +310,8 @@ export function MonitoramentoModule() {
   }
 
   async function handleCollectNow() {
-    if (!token || collecting) return;
+    if (!token || !tenantId || !staffTenant || collectingRef.current) return;
+    collectingRef.current = true;
     setCollecting(true);
     setStatusMessage("Coletando leituras ao vivo dos fabricantes...");
     const controller = new AbortController();
@@ -514,15 +323,19 @@ export function MonitoramentoModule() {
         readingsUpserted: number;
         alertsOpened: number;
         skippedBecauseRunning?: boolean;
+        accountsSkippedByCadence?: number;
         errors: Array<{ message: string }>;
       }>("/api/collect-now", {
         method: "POST",
         token,
         signal: controller.signal,
-        body: JSON.stringify({ force: true }),
+        body: JSON.stringify({ tenantId, force: false }),
       });
+      if (sessionRef.current !== token) return;
       if (res.skippedBecauseRunning) {
         setStatusMessage("Coleta já está em andamento em outro processo. Atualizando painel...");
+      } else if (res.accountsProcessed === 0 && (res.accountsSkippedByCadence ?? 0) > 0) {
+        setStatusMessage("Nenhuma conta elegível agora. O intervalo mínimo do fabricante foi respeitado.");
       } else {
         const secs =
           typeof res.durationMs === "number"
@@ -536,11 +349,13 @@ export function MonitoramentoModule() {
       }
       await loadAll(token);
     } catch (err) {
+      if (sessionRef.current !== token) return;
       if (err instanceof UnauthorizedError) {
         setToken(null);
         setAuthError(err.message);
         return;
       }
+      await loadAll(token);
       setStatusMessage(
         controller.signal.aborted
           ? "A solicitação excedeu o limite de espera. Consulte o horário da última coleta e o histórico de integrações."
@@ -550,7 +365,8 @@ export function MonitoramentoModule() {
       );
     } finally {
       window.clearTimeout(timeoutId);
-      setCollecting(false);
+      collectingRef.current = false;
+      if (sessionRef.current === token) setCollecting(false);
     }
   }
 
@@ -701,15 +517,15 @@ export function MonitoramentoModule() {
         plantsWithAlerts += 1;
       }
 
-      const pv = Number(p.pv_w ?? 0);
-      if (st !== "offline" && p.pv_w !== null && p.pv_w !== "" && Number.isFinite(pv) && pv >= 0) {
+      const pv = nonNegative(p.pv_w);
+      if (st !== "offline" && pv !== null) {
         totalPvW += pv;
         freshPvCount += 1;
         if (pv > 0) generatingCount += 1;
         if (pv > maxPvW) maxPvW = pv;
       }
-      const kwh = Number(p.today_kwh ?? 0);
-      if (p.today_kwh !== null && p.today_kwh !== "" && Number.isFinite(kwh) && kwh >= 0) {
+      const kwh = nonNegative(p.today_kwh);
+      if (kwh !== null) {
         dailyCount += 1;
         totalTodayKwh += kwh;
       }
@@ -768,10 +584,10 @@ export function MonitoramentoModule() {
 
     return [...list].sort((a, b) => {
       if (sortBy === "pv") {
-        return Number(b.pv_w ?? -1) - Number(a.pv_w ?? -1);
+        return (getPlantStatusMeta(b).key === "offline" ? -1 : nonNegative(b.pv_w) ?? -1) - (getPlantStatusMeta(a).key === "offline" ? -1 : nonNegative(a.pv_w) ?? -1);
       }
       if (sortBy === "today") {
-        return Number(b.today_kwh ?? -1) - Number(a.today_kwh ?? -1);
+        return (nonNegative(b.today_kwh) ?? -1) - (nonNegative(a.today_kwh) ?? -1);
       }
       if (sortBy === "name") {
         return a.name.localeCompare(b.name, "pt-BR");
@@ -782,7 +598,7 @@ export function MonitoramentoModule() {
       if ((b.open_alert_count ?? 0) !== (a.open_alert_count ?? 0)) {
         return (b.open_alert_count ?? 0) - (a.open_alert_count ?? 0);
       }
-      return Number(b.pv_w ?? -1) - Number(a.pv_w ?? -1);
+      return (getPlantStatusMeta(b).key === "offline" ? -1 : nonNegative(b.pv_w) ?? -1) - (getPlantStatusMeta(a).key === "offline" ? -1 : nonNegative(a.pv_w) ?? -1);
     });
   }, [plants, plantSearch, brandFilter, statusFilter, sortBy, clockNow]);
 
@@ -853,7 +669,7 @@ export function MonitoramentoModule() {
             Entrar no painel
           </button>
 
-          <p className="text-xs text-slate-500 text-center pt-1">
+          <p className="text-xs text-slate-400 text-center pt-1">
             Desenvolvido por{" "}
             <a
               href="https://www.apexcode.dev.br/"
@@ -915,9 +731,9 @@ export function MonitoramentoModule() {
                   Monitoramento Solar
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-400">
                 {lastSyncedAt
-                  ? `Atualizado às ${lastSyncedAt.toLocaleTimeString("pt-BR", {
+                  ? `Painel atualizado às ${lastSyncedAt.toLocaleTimeString("pt-BR", {
                       hour: "2-digit",
                       minute: "2-digit",
                     })}`
@@ -927,14 +743,16 @@ export function MonitoramentoModule() {
           </div>
 
           <div className="ew-header-actions flex flex-wrap items-center gap-2 text-sm">
+            {memberships.length > 1 && <label className="text-xs flex gap-2 items-center">Empresa <select aria-label="Empresa" className="max-w-[180px] bg-slate-900 rounded-lg p-2 border border-white/10" value={tenantId} onChange={event=>{tenantRef.current=event.target.value; setTenantId(event.target.value);}}>{memberships.map(m=><option key={m.tenant_id} value={m.tenant_id}>{m.tenant_id.slice(0,8)} · {m.role}</option>)}</select></label>}
             <button
-              type="button"
+              type="button" disabled={!staffTenant}
               onClick={() => {
                 const next = !autoCollectEnabled;
                 setAutoCollectEnabled(next);
                 localStorage.setItem("ew_auto_collect", next ? "1" : "0");
               }}
-              title="Coleta auxiliar enquanto o painel estiver aberto; respeita a cadência do fabricante"
+              aria-pressed={autoCollectEnabled}
+              title="Coleta auxiliar opcional enquanto o painel estiver aberto; não substitui o coletor permanente"
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition ${
                 autoCollectEnabled
                   ? "bg-emerald-500/12 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
@@ -948,14 +766,14 @@ export function MonitoramentoModule() {
                     : "bg-slate-500"
                 }`}
               />
-              {autoCollectEnabled ? "Auto 5m" : "Auto off"}
+              {autoCollectEnabled ? "Auxiliar ligada" : "Auxiliar desligada"}
             </button>
             {(() => {
               if (!healthReady) return <span className="text-xs text-slate-400">Verificando coleta…</span>;
               const ts = health?.lastCollectionAt
                 ? new Date(health.lastCollectionAt).getTime()
                 : null;
-              if (ts === null || !Number.isFinite(ts)) return <span className="text-xs text-amber-300">Sem coleta confirmada</span>;
+              if (ts === null || !Number.isFinite(ts) || getFreshness(health?.lastCollectionAt, clockNow) === "future") return <span className="text-xs text-amber-300">Sem coleta confirmada</span>;
               const ageMin = Math.max(0, Math.round((clockNow - ts) / 60_000));
               const level = ageMin <= 10 ? "ok" : ageMin <= 20 ? "warn" : "bad";
               const cls =
@@ -966,10 +784,10 @@ export function MonitoramentoModule() {
                     : "bg-red-500/10 border-red-500/30 text-red-300";
               return (
                 <span
-                  title="Há quanto tempo o coletor gravou dados com sucesso pela última vez. Acima de 20 min indica que a coleta parou."
+                  title="Último horário informado pela API. Não comprova que todas as usinas ou fabricantes estejam atualizados."
                   className={`inline-flex items-center px-3 py-2 rounded-xl border text-xs font-semibold tabular-nums ${cls}`}
                 >
-                  {level === "bad" ? "⚠ Coleta parada há " : "Última coleta há "}
+                  {level === "bad" ? "⚠ Registro antigo: " : "Última atividade: "}
                   {ageMin < 1 ? "menos de 1 min" : ageMin < 60 ? `${ageMin} min` : `${Math.floor(ageMin / 60)}h${String(ageMin % 60).padStart(2, "0")}`}
                 </span>
               );
@@ -987,7 +805,7 @@ export function MonitoramentoModule() {
             </button>
             <button
               onClick={handleCollectNow}
-              disabled={collecting}
+              disabled={collecting || !staffTenant}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs transition shadow-lg shadow-emerald-500/10"
             >
               <span className={collecting ? "animate-spin" : ""}>↻</span>
@@ -1078,6 +896,7 @@ export function MonitoramentoModule() {
             </div>
           ) : plantDetail ? (
             <PlantDetailView
+              key={plantDetail.plant.id}
               detail={plantDetail}
               alertsMuted={alertsMuted}
               token={token}
@@ -1090,9 +909,8 @@ export function MonitoramentoModule() {
             />
           ) : (
             <div className="rounded-2xl bg-[#0F172A]/85 border border-white/[0.07] p-12 text-center space-y-3">
-              <p className="text-sm text-slate-300">
-                Não foi possível carregar os dados desta usina.
-              </p>
+              <p role="alert" className="text-sm text-slate-300">{detailError ?? "Não foi possível carregar os dados desta usina."}</p>
+              <button type="button" onClick={() => void loadPlantDetail()} className="mx-2 px-4 py-3 rounded-xl bg-emerald-500 text-slate-950 font-semibold">Tentar novamente</button>
               <button
                 onClick={() => setSelectedPlantId(null)}
                 className="px-4 py-2 rounded-xl bg-white/[0.08] text-xs text-white"
@@ -1375,7 +1193,7 @@ export function MonitoramentoModule() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3.5">
                 {filteredPlants.map((p) => {
                   const st = getPlantStatusMeta(p);
-                  const pvNum = st.key === "offline" ? 0 : Number(p.pv_w ?? 0);
+                  const pvNum = st.key === "offline" ? 0 : nonNegative(p.pv_w) ?? 0;
                   const openAlertsCount = p.open_alert_count ?? 0;
                   const hasIssue =
                     openAlertsCount > 0 ||
@@ -1395,7 +1213,7 @@ export function MonitoramentoModule() {
                             : "bg-[#0F172A]/90 border-white/[0.07] hover:border-emerald-400/40 hover:bg-[#131D35]"
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-semibold text-sm text-white break-words line-clamp-2">
                             {p.name}
@@ -1408,7 +1226,7 @@ export function MonitoramentoModule() {
                               <>
                                 <span>•</span>
                                 <span className="tabular-nums">
-                                  {Number(p.kwp).toFixed(1)} kWp
+                                  {metric(nonNegative(p.kwp), "kWp", 1)}
                                 </span>
                               </>
                             )}
@@ -1448,9 +1266,7 @@ export function MonitoramentoModule() {
                             Hoje
                           </span>
                           <span className="text-lg font-bold text-emerald-300">
-                            {p.today_kwh
-                              ? `${Number(p.today_kwh).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kWh`
-                              : "—"}
+                            {metric(nonNegative(p.today_kwh), "kWh")}
                           </span>
                         </div>
                       </div>
@@ -1474,16 +1290,16 @@ export function MonitoramentoModule() {
                               <span>
                                 {p.device_count
                                   ? `${p.device_count} equip.`
-                                  : "Sem alertas"}
+                                  : alertsMuted ? "Alertas ocultos" : "Sem alertas"}
                               </span>
                             )}
-                            {st.key !== "offline" && p.has_battery && p.battery_soc && (
+                            {st.key !== "offline" && p.has_battery && percent(p.battery_soc) !== null && (
                               <span className="text-sky-300">
-                                🔋 {Math.round(Number(p.battery_soc))}%
+                                🔋 {metric(percent(p.battery_soc), "%", 0)}
                               </span>
                             )}
                           </div>
-                          <span title="Idade do último registro de telemetria">Registro {formatRelativeTime(p.last_ts)}</span>
+                          <span title="Idade do último registro de telemetria">{latestRecordLabel(p)} {formatRelativeTime(p.last_ts)}</span>
                         </div>
                       </div>
                     </button>
@@ -1515,7 +1331,7 @@ export function MonitoramentoModule() {
                   <tbody className="divide-y divide-white/[0.05]">
                     {filteredPlants.map((p) => {
                       const st = getPlantStatusMeta(p);
-                      const pvNum = st.key === "offline" ? 0 : Number(p.pv_w ?? 0);
+                      const pvNum = st.key === "offline" ? 0 : nonNegative(p.pv_w) ?? 0;
                       const pvPct =
                         pvNum > 0
                           ? Math.max(4, Math.round((pvNum / kpis.maxPvW) * 100))
@@ -1530,7 +1346,7 @@ export function MonitoramentoModule() {
                         >
                           <td className="py-3 px-4">
                             <button type="button" className="font-semibold text-slate-100 group-hover:text-white text-left underline-offset-4 hover:underline" onClick={() => setSelectedPlantId(p.id)}>{p.name}</button>
-                            <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                            <div className="text-xs text-slate-400 flex items-center gap-1.5 mt-0.5">
                               <span className="capitalize">
                                 {p.provider ?? "—"}
                               </span>
@@ -1542,7 +1358,7 @@ export function MonitoramentoModule() {
                                 <>
                                   <span>•</span>
                                   <span className="tabular-nums">
-                                    {Number(p.kwp).toFixed(1)} kWp
+                                    {metric(nonNegative(p.kwp), "kWp", 1)}
                                   </span>
                                 </>
                               )}
@@ -1602,13 +1418,11 @@ export function MonitoramentoModule() {
 
                           <td className="py-3 px-4 tabular-nums">
                             <div className="font-medium text-emerald-300">
-                              {p.today_kwh
-                                ? `${Number(p.today_kwh).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kWh`
-                                : "—"}
+                              {metric(nonNegative(p.today_kwh), "kWh")}
                             </div>
                             {p.month_kwh && (
-                              <div className="text-[11px] text-slate-500 mt-0.5">
-                                Mês: {Number(p.month_kwh).toFixed(0)} kWh
+                              <div className="text-[11px] text-slate-400 mt-0.5">
+                                Mês: {metric(nonNegative(p.month_kwh), "kWh", 0)}
                               </div>
                             )}
                           </td>
@@ -1616,13 +1430,11 @@ export function MonitoramentoModule() {
                           <td className="py-3 px-4 tabular-nums text-xs text-slate-300">
                             <div className="flex items-center gap-3">
                               <span>
-                                {st.key !== "offline" && p.grid_voltage_v
-                                  ? `${Number(p.grid_voltage_v).toFixed(0)} V`
-                                  : "—"}
+                                {st.key !== "offline" ? metric(nonNegative(p.grid_voltage_v), "V", 0) : "—"}
                               </span>
-                              {st.key !== "offline" && p.has_battery && p.battery_soc && (
+                              {st.key !== "offline" && p.has_battery && percent(p.battery_soc) !== null && (
                                 <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-300 font-medium">
-                                  🔋 {Math.round(Number(p.battery_soc))}%
+                                  🔋 {metric(percent(p.battery_soc), "%", 0)}
                                 </span>
                               )}
                             </div>
@@ -1902,7 +1714,7 @@ export function MonitoramentoModule() {
                         <span className="text-[11px] uppercase px-2 py-0.5 rounded-md bg-white/[0.06] text-slate-300">
                           {acc.provider}
                         </span>
-                        <span className="text-[11px] text-slate-500 tabular-nums">
+                        <span className="text-[11px] text-slate-400 tabular-nums">
                           {acc.plant_count ?? 0}{" "}
                           {(acc.plant_count ?? 0) === 1 ? "usina" : "usinas"}
                         </span>
@@ -1918,7 +1730,7 @@ export function MonitoramentoModule() {
                       </span>
                     </div>
                     {acc.last_ok_at && (
-                      <p className="text-xs text-slate-500 tabular-nums">
+                      <p className="text-xs text-slate-400 tabular-nums">
                         Último sucesso:{" "}
                         {new Date(acc.last_ok_at).toLocaleString("pt-BR")}
                       </p>
@@ -2134,7 +1946,7 @@ export function MonitoramentoModule() {
                           <strong>O que verificar:</strong> {exp.action}
                         </p>
 
-                        <p className="text-[11px] text-slate-500 tabular-nums pt-0.5">
+                        <p className="text-[11px] text-slate-400 tabular-nums pt-0.5">
                           Aberto em{" "}
                           {new Date(a.opened_at).toLocaleString("pt-BR")}
                           {a.resolved_at
@@ -2185,7 +1997,7 @@ export function MonitoramentoModule() {
                   <p className="text-sm font-medium text-emerald-300">
                     Nenhum alerta encontrado
                   </p>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-slate-400 mt-1">
                     Todas as usinas filtradas estão sem ocorrências registradas.
                   </p>
                 </div>
@@ -2198,18 +2010,20 @@ export function MonitoramentoModule() {
           <CustomersPanel
             token={token}
             tenantId={tenantId}
-            customers={customers}
-            plants={plants}
+            key={tenantId}
+            customers={tenantDataId===tenantId ? customers : []}
+            plants={plants.filter(p=>p.tenant_id===tenantId || (!p.tenant_id && memberships.length===1))}
             loading={loadingCustomers}
             error={customersError}
             onReload={async () => {
-              await loadAll(token);
+              await Promise.all([loadAll(token),loadTenantData()]);
             }}
             onStatus={(msg) => setStatusMessage(msg)}
           />
         )}
 
-        {tab === "saude" && (
+        {tab === "saude" && !health && <p role="status" className="rounded-xl border border-white/10 p-4 text-slate-300">{healthReady ? "Estado da coleta indisponível. Tente atualizar o painel." : "Carregando saúde das integrações…"}</p>}
+        {tab === "saude" && health && (
           <section className="grid md:grid-cols-3 gap-4">
             <div className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-5">
               <h3 className="text-sm font-semibold text-amber-300">
@@ -2227,7 +2041,7 @@ export function MonitoramentoModule() {
                     </span>
                   </li>
                 ))}
-                {(health?.offlinePlants.length ?? 0) === 0 && (
+                {health && health.offlinePlants.length === 0 && (
                   <li className="text-slate-500">Todas comunicando normalmente.</li>
                 )}
               </ul>
@@ -2243,14 +2057,14 @@ export function MonitoramentoModule() {
                     <div className="text-rose-300/80 mt-0.5">{a.last_error ?? "—"}</div>
                   </li>
                 ))}
-                {(health?.erroredAccounts.length ?? 0) === 0 && (
+                {health && health.erroredAccounts.length === 0 && (
                   <li className="text-slate-500">Todas as contas OK.</li>
                 )}
               </ul>
             </div>
             <div className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-5">
               <h3 className="text-sm font-semibold text-rose-400">
-                Quedas regionais ({health?.regionalAlerts.length ?? 0})
+                Eventos regionais ({health?.regionalAlerts.length ?? 0})
               </h3>
               <ul className="mt-3 space-y-2 text-xs text-slate-300">
                 {(health?.regionalAlerts ?? []).map((r) => (
@@ -2259,7 +2073,7 @@ export function MonitoramentoModule() {
                     {String(r.data?.affectedCount ?? 0)} usinas
                   </li>
                 ))}
-                {(health?.regionalAlerts.length ?? 0) === 0 && (
+                {health && health.regionalAlerts.length === 0 && (
                   <li className="text-slate-500">Nenhuma queda regional ativa.</li>
                 )}
               </ul>
@@ -2273,13 +2087,14 @@ export function MonitoramentoModule() {
             <button type="button" role="switch" aria-checked={alertsMuted} onClick={() => {
               const next = !alertsMuted; setAlertsMuted(next); localStorage.setItem("ew_alerts_muted", next ? "1" : "0"); setStatusFilter("all");
             }} className={`px-4 py-3 rounded-xl font-semibold text-sm ${alertsMuted ? "bg-sky-400 text-slate-950" : "bg-white/10 text-slate-200"}`}>{alertsMuted ? "Alertas ocultos" : "Ocultar alertas"}</button>
-          </section><ParamsPanel
+          </section>{scopedRole === "admin" ? <><AlertModePanel key={tenantId} token={token} tenantId={tenantId} /><ParamsPanel
             token={token}
             tenantId={tenantId}
-            initialParams={alertParams}
+            key={tenantId}
+            initialParams={tenantDataId===tenantId ? alertParams : null}
             onSaved={(next) => setAlertParams(next)}
             onStatus={(msg) => setStatusMessage(msg)}
-          /></div>
+          /></> : <p className="text-sm text-slate-300">Configurações globais disponíveis apenas ao administrador da empresa.</p>}</div>
         )}
           </>
         )}
@@ -2298,7 +2113,8 @@ export function MonitoramentoModule() {
               ApexCode
             </a>
           </span>
-          <span className="flex gap-4">
+          <span className="text-slate-400">Build: {import.meta.env.VITE_BUILD_SHA || "local"}</span>
+          <span className="flex flex-wrap gap-4">
             <a
               href="https://wa.me/5549999281878"
               target="_blank"

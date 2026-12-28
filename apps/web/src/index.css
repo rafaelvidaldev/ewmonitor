@@ -71,10 +71,14 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 @media (max-width: 767px) {
   .ew-header-row { align-items: flex-start; }
   .ew-header-actions { width: 100%; }
-  .ew-header-actions > button { min-height: 40px; }
+  .ew-header-actions > button { min-height: 48px; }
   .ew-bg-solar, .ew-bg-solar-tv { background-attachment: scroll; background-image: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ew-enter, .ew-skeleton, .animate-pulse, .animate-spin { animation: none !important; }
   * { scroll-behavior: auto !important; transition-duration: 0s !important; }
+}
+
+@media (pointer: coarse) {
+  button:not([role="presentation"]), select, input[type="range"] { min-height: 44px; }
 }

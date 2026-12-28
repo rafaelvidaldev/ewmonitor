@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { formatKw, getPlantStatusMeta, metric, type TelemetryMetadata, nonNegative, percent } from "./lib/telemetry";
 
 export interface TvPlantRow {
   id: string;
+  telemetry?: TelemetryMetadata | null;
   name: string;
   kwp: string | null;
   kind: "on_grid" | "hybrid";
@@ -44,53 +46,11 @@ const PAGE_ROTATE_MS = 12_000;
 const AUTO_REFRESH_MS = 60_000;
 
 function getTvStatus(p: TvPlantRow) {
-  const ts = p.last_ts ? new Date(p.last_ts).getTime() : NaN;
-  if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || Date.now() - ts >= 10 * 60_000) {
-    return { key: "offline", label: Number.isFinite(ts) ? "DESATUALIZADO" : "SEM DADOS",
-      sub: "Sem leitura recente", cardBorder: "border-white/[0.06] bg-[#0B1120]/75 backdrop-blur-md opacity-80",
-      dot: "bg-slate-500", badge: "bg-slate-800 text-slate-400", priority: 3 };
-  }
-  if (p.work_mode === "backup" || p.grid_status === "off") {
-    return {
-      key: "backup",
-      label: p.has_battery && p.work_mode === "backup" ? "EM BACKUP" : "SEM REDE",
-      sub: "Sem energia da rede elétrica",
-      cardBorder: "border-amber-400/70 bg-amber-500/10",
-      dot: "bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.9)] animate-pulse",
-      badge: "bg-amber-500/20 text-amber-200",
-      priority: 0,
-    };
-  }
-  if (p.work_mode === "fault") {
-    return {
-      key: "fault",
-      label: "FALHA",
-      sub: "Verificar inversor",
-      cardBorder: "border-rose-500/70 bg-rose-500/10",
-      dot: "bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.9)] animate-pulse",
-      badge: "bg-rose-500/20 text-rose-200",
-      priority: 1,
-    };
-  }
-  if (p.work_mode === "normal") {
-    return {
-      key: "normal",
-      label: "ONLINE",
-      sub: "Operação normal",
-      cardBorder: "border-white/[0.1] bg-[#0F172A]/80 backdrop-blur-md",
-      dot: "bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.7)]",
-      badge: "bg-emerald-500/15 text-emerald-300",
-      priority: 2,
-    };
-  }
+  const st = getPlantStatusMeta(p);
   return {
-    key: "offline",
-    label: "SEM SINAL",
-    sub: "Sem comunicação",
-    cardBorder: "border-white/[0.06] bg-[#0B1120]/75 backdrop-blur-md opacity-80",
-    dot: "bg-slate-500",
-    badge: "bg-slate-800 text-slate-400",
-    priority: 3,
+    key: st.key, label: st.label.toLocaleUpperCase("pt-BR"), sub: st.sublabel,
+    cardBorder: st.key === "backup" ? "border-amber-400/70 bg-amber-500/10" : st.key === "fault" ? "border-rose-500/70 bg-rose-500/10" : "border-white/[0.1] bg-[#0F172A]/80 backdrop-blur-md",
+    dot: st.dotClass, badge: st.badgeClass, priority: st.priority,
   };
 }
 
@@ -147,7 +107,7 @@ export function TvDashboard({
       const pa = getTvStatus(a).priority;
       const pb = getTvStatus(b).priority;
       if (pa !== pb) return pa - pb;
-      return Number(b.pv_w ?? -1) - Number(a.pv_w ?? -1);
+      return (getTvStatus(b).key === "offline" ? -1 : nonNegative(b.pv_w) ?? -1) - (getTvStatus(a).key === "offline" ? -1 : nonNegative(a.pv_w) ?? -1);
     });
   }, [plants, clock]);
 
@@ -173,6 +133,7 @@ export function TvDashboard({
     let backup = 0;
     let fault = 0;
     let offline = 0;
+    let unknown = 0;
     let totalPvW = 0;
     let maxPvW = 1;
     let totalTodayKwh = 0;
@@ -187,20 +148,21 @@ export function TvDashboard({
       if (st === "normal") online += 1;
       else if (st === "backup") backup += 1;
       else if (st === "fault") fault += 1;
-      else offline += 1;
+      else if (st === "offline") offline += 1;
+      else unknown += 1;
 
-      const pv = Number(p.pv_w ?? 0);
-      if (st !== "offline" && p.pv_w !== null && p.pv_w !== "" && Number.isFinite(pv) && pv >= 0) {
+      const pv = nonNegative(p.pv_w);
+      if (st !== "offline" && pv !== null) {
         totalPvW += pv;
         powerCount += 1;
         if (pv > 0) generating += 1;
         if (pv > maxPvW) maxPvW = pv;
       }
-      const d = Number(p.today_kwh ?? 0);
-      if (p.today_kwh !== null && p.today_kwh !== "" && Number.isFinite(d) && d >= 0) { dailyCount++; totalTodayKwh += d; }
+      const d = nonNegative(p.today_kwh);
+      if (d !== null) { dailyCount++; totalTodayKwh += d; }
 
-      const m = Number(p.month_kwh ?? 0);
-      if (p.month_kwh !== null && p.month_kwh !== undefined && p.month_kwh !== "" && Number.isFinite(m) && m >= 0) { monthCount++; totalMonthKwh += m; }
+      const m = nonNegative(p.month_kwh);
+      if (m !== null) { monthCount++; totalMonthKwh += m; }
     }
 
     const criticalPlants = sortedPlants.filter((p) => {
@@ -215,6 +177,7 @@ export function TvDashboard({
       backup,
       fault,
       offline,
+      unknown,
       totalPvKw: totalPvW / 1000,
       maxPvW,
       totalTodayKwh,
@@ -318,10 +281,10 @@ export function TvDashboard({
       )}
 
       {/* 4 Giant TV Macro-KPIs */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-5 my-6 tabular-nums">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 my-6 tabular-nums">
         <div className="rounded-3xl bg-[#0F172A]/80 backdrop-blur-md border border-white/[0.1] p-6">
           <p className="text-sm font-semibold uppercase tracking-wider text-slate-400">
-            Potência Solar Agora
+            Potência FV registrada
           </p>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-5xl lg:text-6xl font-extrabold tracking-tight text-sky-400">
@@ -345,7 +308,7 @@ export function TvDashboard({
             <span className="text-2xl font-bold text-emerald-300/80">kWh</span>
           </div>
           <p className="mt-2 text-sm text-slate-400">
-            Acumulado do dia nas usinas
+            {stats.dailyCount} de {stats.total} com total diário informado
           </p>
         </div>
 
@@ -360,7 +323,7 @@ export function TvDashboard({
             <span className="text-2xl font-bold text-slate-400">MWh</span>
           </div>
           <p className="mt-2 text-sm text-slate-400">
-            Energia limpa produzida no mês
+            {stats.monthCount} de {stats.total} com total mensal informado
           </p>
         </div>
 
@@ -378,7 +341,7 @@ export function TvDashboard({
               {stats.online}
             </span>
             <span className="text-base text-slate-400">
-              online • {stats.offline} sem sinal
+              operando · {stats.offline} sem sinal · {stats.unknown} sem estado confirmado
             </span>
           </div>
           <div className="mt-3 h-3 w-full rounded-full bg-slate-800 overflow-hidden flex">
@@ -411,10 +374,10 @@ export function TvDashboard({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {visiblePlants.map((p) => {
             const st = getTvStatus(p);
-            const pvW = st.key === "offline" ? 0 : Number(p.pv_w ?? 0);
-            const pvKw = pvW / 1000;
+            const pvW = st.key === "offline" ? null : nonNegative(p.pv_w);
+
             const barPct =
-              pvW > 0 ? Math.max(6, Math.round((pvW / stats.maxPvW) * 100)) : 0;
+              pvW !== null && pvW > 0 ? Math.round((pvW / stats.maxPvW) * 100) : 0;
 
             return (
               <div
@@ -443,11 +406,11 @@ export function TvDashboard({
                 <div className="space-y-2 tabular-nums">
                   <div className="flex items-baseline justify-between">
                     <span className="text-3xl font-extrabold text-sky-300">
-                      {st.key === "offline" || p.pv_w === null ? "—" : `${pvKw.toFixed(2)} kW`}
+                      {formatKw(pvW)}
                     </span>
-                    {st.key !== "offline" && p.has_battery && p.battery_soc && (
+                    {st.key !== "offline" && p.has_battery && percent(p.battery_soc) !== null && (
                       <span className="text-sm font-bold text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-lg">
-                        🔋 {Math.round(Number(p.battery_soc))}%
+                        🔋 {metric(percent(p.battery_soc), "%", 0)}
                       </span>
                     )}
                   </div>
@@ -463,23 +426,17 @@ export function TvDashboard({
                   <span>
                     Hoje:{" "}
                     <strong className="text-emerald-300">
-                      {p.today_kwh
-                        ? `${Number(p.today_kwh).toFixed(1)} kWh`
-                        : "—"}
+                      {metric(nonNegative(p.today_kwh), "kWh")}
                     </strong>
                   </span>
                   <span>
                     Mês:{" "}
                     <strong className="text-slate-200">
-                      {p.month_kwh
-                        ? `${Number(p.month_kwh).toFixed(0)} kWh`
-                        : "—"}
+                      {metric(nonNegative(p.month_kwh), "kWh", 0)}
                     </strong>
                   </span>
                   <span>
-                    {p.grid_voltage_v
-                      ? `${Number(p.grid_voltage_v).toFixed(0)} V`
-                      : "—"}
+                    {st.key !== "offline" ? metric(nonNegative(p.grid_voltage_v), "V", 0) : "—"}
                   </span>
                 </div>
               </div>
