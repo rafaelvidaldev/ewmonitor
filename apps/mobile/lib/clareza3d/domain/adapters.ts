@@ -6,6 +6,9 @@ export interface RawApiPlantInput {
   city?: string | null;
   kwp?: string | number | null;
   has_battery?: boolean | null;
+  kind?: string | null;
+  capabilities?: { hasBattery: boolean; hasMeter: boolean; microinverter: boolean; exportMode?: "unrestricted" | "zero_export" | "limited" | null };
+  export_mode?: "unrestricted" | "zero_export" | "limited" | null;
   property_type?: PropertyKind | null;
   system_type?: "on_grid" | "hybrid" | "micro" | null;
   has_meter?: boolean | null;
@@ -95,7 +98,7 @@ export function adaptApiPlantToSnapshot(
   const soc = toNum(raw.battery_soc);
 
   const hasMeter =
-    options?.hasMeterOverride ??
+    options?.hasMeterOverride ?? raw.capabilities?.hasMeter ??
     (typeof raw.has_meter === "boolean"
       ? raw.has_meter
       : rawLoadW !== null || rawGridW !== null);
@@ -133,16 +136,14 @@ export function adaptApiPlantToSnapshot(
       ? raw.property_type
       : "casa");
 
-  const resolvedHasBattery =
-    raw.system_type === "hybrid"
-      ? true
-      : raw.system_type === "on_grid" || raw.system_type === "micro"
-        ? false
-        : Boolean(raw.has_battery);
-
-  const resolvedMicro =
-    raw.system_type === "micro" ||
-    (raw.provider ?? "").toLowerCase() === "hoymiles";
+  // Inventory and real positive battery evidence beat a stale default on-grid label.
+  // A zero SOC/power placeholder alone is not proof that a battery is connected.
+  const resolvedHasBattery = Boolean(raw.capabilities?.hasBattery || raw.has_battery ||
+    raw.kind === "hybrid" || raw.system_type === "hybrid" ||
+    (soc !== null && soc > 0 && soc <= 100) || (rawBattW !== null && Math.abs(rawBattW) > 50));
+  const resolvedMicro = Boolean(raw.capabilities?.microinverter || raw.system_type === "micro" ||
+    (raw.provider ?? "").toLowerCase() === "hoymiles");
+  const exportMode = raw.capabilities?.exportMode ?? raw.export_mode ?? null;
 
   return {
     plantId: raw.id,
@@ -160,12 +161,13 @@ export function adaptApiPlantToSnapshot(
     pvKw: Math.max(0, pvW / 1000),
     loadKw,
     gridKw,
-    batteryKw,
-    soc,
+    batteryKw: resolvedHasBattery ? batteryKw : null,
+    soc: resolvedHasBattery ? soc : null,
     batteryCapacityKwh: null,
     gridAvailable,
     inverterFault,
-    exportLimited: false,
+    exportMode,
+    exportLimited: exportMode === "zero_export" || exportMode === "limited",
     lastUpdate,
     communicationOffline: raw.work_mode === "offline",
     lat: toNum(raw.lat) ?? DEFAULT_VIDEIRA_LAT,

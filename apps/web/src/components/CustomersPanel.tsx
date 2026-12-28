@@ -111,7 +111,8 @@ export function CustomersPanel({
   const [password, setPassword] = useState("");
   const [notes, setNotes] = useState("");
   const [tariffInput, setTariffInput] = useState("");
-  const [systemType, setSystemType] = useState<SystemType>("on_grid");
+  const [systemType, setSystemType] = useState<SystemType | "auto">("auto");
+  const [profileTouched, setProfileTouched] = useState({system: false, property: false, meter: false});
   const [propertyType, setPropertyType] = useState<PropertyType>("casa");
   const [meterMode, setMeterMode] = useState<MeterMode>("auto");
   const [selectedPlantIds, setSelectedPlantIds] = useState<string[]>([]);
@@ -130,7 +131,8 @@ export function CustomersPanel({
     setPassword("");
     setNotes("");
     setTariffInput("");
-    setSystemType("on_grid");
+    setSystemType("auto");
+    setProfileTouched({system:false,property:false,meter:false});
     setPropertyType("casa");
     setMeterMode("auto");
     setSelectedPlantIds([]);
@@ -150,9 +152,8 @@ export function CustomersPanel({
     const firstLinked = customer.plants[0];
     const fullPlant = firstLinked ? plantById.get(firstLinked.plant_id) : undefined;
     const inferredSys: SystemType =
-      firstLinked?.system_type ??
-      fullPlant?.system_type ??
-      (firstLinked?.has_battery || fullPlant?.has_battery ? "hybrid" : "on_grid");
+      firstLinked?.has_battery || fullPlant?.has_battery ? "hybrid" :
+      firstLinked?.system_type ?? fullPlant?.system_type ?? "on_grid";
     const inferredProp: PropertyType =
       firstLinked?.property_type ?? fullPlant?.property_type ?? "casa";
     const inferredMeter: boolean | null | undefined =
@@ -161,6 +162,7 @@ export function CustomersPanel({
         : fullPlant?.has_meter;
 
     setSystemType(inferredSys);
+    setProfileTouched({system:false,property:false,meter:false});
     setPropertyType(inferredProp);
     setMeterMode(booleanToMeterMode(inferredMeter));
     setSelectedPlantIds(customer.plants.map((p) => p.plant_id));
@@ -168,23 +170,16 @@ export function CustomersPanel({
   };
 
   const togglePlant = (id: string) => {
-    setSelectedPlantIds((prev) => {
-      const next = prev.includes(id)
-        ? prev.filter((x) => x !== id)
-        : [...prev, id];
-      // On first plant selection in Create mode, auto-detect system/property defaults from that plant
-      if (!editing && !prev.includes(id) && prev.length === 0) {
-        const p = plantById.get(id);
-        if (p) {
-          setSystemType(
-            p.system_type ?? (p.has_battery || p.kind === "hybrid" ? "hybrid" : "on_grid")
-          );
-          if (p.property_type) setPropertyType(p.property_type);
-          setMeterMode(booleanToMeterMode(p.has_meter));
-        }
-      }
-      return next;
-    });
+    const next = selectedPlantIds.includes(id) ? selectedPlantIds.filter((x) => x !== id) : [...selectedPlantIds, id];
+    setSelectedPlantIds(next);
+    // A profile override belongs only to the selected plant, never the next plant.
+    setProfileTouched({system:false,property:false,meter:false});
+    if (next.length === 1) {
+      const p = plantById.get(next[0]);
+      setSystemType(p?.has_battery || p?.kind === "hybrid" ? "hybrid" : p?.system_type ?? "auto");
+      setPropertyType(p?.property_type ?? "casa");
+      setMeterMode(booleanToMeterMode(p?.has_meter));
+    }
   };
 
   const visiblePlants = useMemo(() => {
@@ -236,11 +231,11 @@ export function CustomersPanel({
       return;
     }
 
-    const plantConfig = {
-      propertyType,
-      systemType,
-      hasMeter: meterModeToBoolean(meterMode),
-    };
+    const plantConfig = selectedPlantIds.length === 1 ? {
+      ...(profileTouched.property ? { propertyType } : {}),
+      ...(profileTouched.system && systemType !== "auto" ? { systemType } : {}),
+      ...(profileTouched.meter ? { hasMeter: meterModeToBoolean(meterMode) } : {}),
+    } : undefined;
 
     try {
       if (editing) {
@@ -472,6 +467,8 @@ export function CustomersPanel({
               2. Perfil do Sistema (App 3D)
             </p>
 
+            <p className="text-xs text-slate-400">O perfil de cada usina é identificado automaticamente. Ao vincular várias usinas, as configurações existentes são preservadas. Para alterar manualmente, selecione apenas uma.</p>
+            <div className="space-y-3">
             <div className="space-y-1.5">
               <span className="text-xs text-slate-300 font-medium block">
                 Tipo de Sistema
@@ -482,8 +479,8 @@ export function CustomersPanel({
                   return (
                     <button
                       key={key}
-                      type="button"
-                      onClick={() => setSystemType(key)}
+                      type="button" disabled={selectedPlantIds.length !== 1}
+                      onClick={() => { setSystemType(key); setProfileTouched(p => ({...p,system:true})); }}
                       className={`px-2.5 py-2 rounded-xl text-xs font-medium border transition ${
                         active
                           ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
@@ -507,8 +504,8 @@ export function CustomersPanel({
                   return (
                     <button
                       key={key}
-                      type="button"
-                      onClick={() => setPropertyType(key)}
+                      type="button" disabled={selectedPlantIds.length !== 1}
+                      onClick={() => { setPropertyType(key); setProfileTouched(p => ({...p,property:true})); }}
                       className={`px-2.5 py-2 rounded-xl text-xs font-medium border transition ${
                         active
                           ? "bg-sky-500/20 border-sky-400 text-sky-200"
@@ -533,8 +530,8 @@ export function CustomersPanel({
                     return (
                       <button
                         key={opt.key}
-                        type="button"
-                        onClick={() => setMeterMode(opt.key)}
+                        type="button" disabled={selectedPlantIds.length !== 1}
+                        onClick={() => { setMeterMode(opt.key); setProfileTouched(p => ({...p,meter:true})); }}
                         className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition ${
                           active
                             ? "bg-amber-500/20 border-amber-400 text-amber-200"
@@ -569,6 +566,7 @@ export function CustomersPanel({
                   className="mt-1 w-full rounded-xl bg-[#070B14] border border-white/10 px-3 py-2 text-sm text-white"
                 />
               </label>
+            </div>
             </div>
           </div>
 

@@ -50,6 +50,7 @@ export interface PlantSnapshot {
   gridAvailable: boolean | null;
   inverterFault: { code: string; text: string } | null;
   exportLimited: boolean;
+  exportMode?: "unrestricted" | "zero_export" | "limited" | null;
   lastUpdate: Date;
   communicationOffline?: boolean;
   lat: number;

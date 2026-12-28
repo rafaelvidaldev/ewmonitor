@@ -9,6 +9,9 @@ export interface MobilePlant {
   city: string | null;
   provider?: string | null;
   has_battery: boolean;
+  kind?: string | null;
+  capabilities?: { hasBattery: boolean; hasMeter: boolean; microinverter: boolean; exportMode?: "unrestricted" | "zero_export" | "limited" | null };
+  export_mode?: "unrestricted" | "zero_export" | "limited" | null;
   property_type?: "casa" | "solo" | "galpao" | null;
   system_type?: "on_grid" | "hybrid" | "micro" | null;
   has_meter?: boolean | null;

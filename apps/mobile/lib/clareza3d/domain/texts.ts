@@ -145,8 +145,8 @@ export function buildScenarioCopy(
         scenario,
         tone: "alert",
         title: "Falta de energia na rua",
-        subtitle: `Sua ${imovel} segue ligada pelo backup.`,
-        nowSentence: `A rede caiu às ${hora}. Bateria ${soc}% e solar mantêm o essencial ligado.`,
+        subtitle: s.capabilities.hasBattery ? "Rede indisponível. Verifique o estado do backup." : "Rede indisponível; o sistema não possui bateria.",
+        nowSentence: s.capabilities.hasBattery ? `Rede indisponível na última leitura (${hora}). Confira a medição da bateria (${soc}%).` : "Um sistema on-grid sem backup normalmente interrompe a geração durante a falta de rede.",
       };
 
     case "backup":
@@ -164,10 +164,10 @@ export function buildScenarioCopy(
       return {
         scenario,
         tone: "info",
-        title: "Geração limitada",
-        subtitle: "Grid zero ativo: sem envio para a rede.",
-        nowSentence:
-          "O inversor está segurando a geração para não mandar energia para a rede.",
+        title: s.exportMode === "limited" ? "Limite de exportação" : "Grid zero configurado",
+        subtitle: s.exportMode === "limited" ? "Exportação limitada conforme configuração da usina." :
+          s.gridKw !== null && s.gridKw > 0.05 ? "A leitura indica exportação: verificar configuração ou medição." : "Configuração registrada para evitar injeção na rede.",
+        nowSentence: "A configuração de exportação não confirma por si só o funcionamento instantâneo do controle.",
       };
 
     case "offline":

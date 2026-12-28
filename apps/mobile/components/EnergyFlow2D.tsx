@@ -3,10 +3,10 @@ import { Animated, StyleSheet, Text, View } from "react-native";
 
 export interface EnergyFlowProps {
   pvKw: number;
-  loadKw: number;
+  loadKw: number | null;
   batteryKw: number | null;
   batterySoc: number | null;
-  gridKw: number;
+  gridKw: number | null;
   gridOff: boolean;
   hasBattery: boolean;
 }
@@ -46,8 +46,8 @@ export function EnergyFlow2D({
   }, [pulse]);
 
   const isGenerating = pvKw > 0.05;
-  const isExporting = !gridOff && gridKw < -0.05;
-  const isImporting = !gridOff && gridKw > 0.05;
+  const isExporting = !gridOff && gridKw !== null && gridKw < -0.05;
+  const isImporting = !gridOff && gridKw !== null && gridKw > 0.05;
   const batteryCharging = batteryKw !== null && batteryKw < -0.05;
   const batteryDischarging = batteryKw !== null && batteryKw > 0.05;
 
@@ -86,7 +86,7 @@ export function EnergyFlow2D({
           </Text>
         </View>
 
-        <View style={styles.connector}>
+        {loadKw !== null && <><View style={styles.connector}>
           <Animated.Text
             style={[
               styles.arrow,
@@ -104,14 +104,14 @@ export function EnergyFlow2D({
           <Text style={styles.emoji}>🏠</Text>
           <Text style={styles.nodeTitle}>Casa</Text>
           <Text style={styles.nodeValue}>
-            {loadKw > 0 ? `${loadKw.toFixed(2)} kW` : "—"}
+            {loadKw !== null ? `${loadKw.toFixed(2)} kW` : "—"}
           </Text>
           <Text style={styles.subValue}>Consumo atual</Text>
-        </View>
+        </View></>}
       </View>
 
       {/* Vertical Flow Indicator */}
-      <View style={styles.verticalRow}>
+      {(hasBattery || gridKw !== null || gridOff) && <View style={styles.verticalRow}>
         {hasBattery && (
           <Animated.Text
             style={[
@@ -126,7 +126,7 @@ export function EnergyFlow2D({
             {batteryDischarging ? "⬆" : batteryCharging ? "⬇" : "•"}
           </Animated.Text>
         )}
-        <Animated.Text
+        {(gridKw !== null || gridOff) && <Animated.Text
           style={[
             styles.verticalArrow,
             {
@@ -140,11 +140,11 @@ export function EnergyFlow2D({
           ]}
         >
           {gridOff ? "✕" : isExporting ? "⬇" : isImporting ? "⬆" : "•"}
-        </Animated.Text>
-      </View>
+        </Animated.Text>}
+      </View>}
 
-      {/* Bottom Row: Bateria + Energia da Celesc */}
-      <View style={styles.row}>
+      {/* Bottom Row: only available equipment/data */}
+      {(hasBattery || gridKw !== null || gridOff) && <View style={styles.row}>
         {hasBattery && (
           <View style={[styles.node, styles.batteryNode]}>
             <Text style={styles.emoji}>🔋</Text>
@@ -160,7 +160,7 @@ export function EnergyFlow2D({
           </View>
         )}
 
-        <View
+        {(gridKw !== null || gridOff) && <View
           style={[
             styles.node,
             gridOff ? styles.gridOffNode : styles.gridOnNode,
@@ -175,11 +175,11 @@ export function EnergyFlow2D({
               isExporting && { color: "#34D399" },
             ]}
           >
-            {gridOff ? "Desligada" : `${Math.abs(gridKw).toFixed(2)} kW`}
+            {gridOff ? "Indisponível" : gridKw !== null ? `${Math.abs(gridKw).toFixed(2)} kW` : "—"}
           </Text>
           <Text style={styles.subValue}>{gridLabel}</Text>
-        </View>
-      </View>
+        </View>}
+      </View>}
     </View>
   );
 }
