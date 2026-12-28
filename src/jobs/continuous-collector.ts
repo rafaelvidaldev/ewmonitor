@@ -1,51 +1,60 @@
 import { config as loadDotenv } from "dotenv";
 import { Pool } from "pg";
-import { runCollectorWithLock } from "../services/collect-lock.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { withCollectorLease } from "../services/collect-lock.js";
+import { runCollector } from "../services/collect.js";
+import { listScheduledAccounts, runAccountScheduler, type SchedulerStats } from "../services/account-scheduler.js";
+import { CollectorHeartbeat } from "../operations/heartbeat.js";
 
-loadDotenv({ path: ".env.local", quiet: true });
-loadDotenv({ quiet: true });
+loadDotenv({path:".env.local",quiet:true});
+loadDotenv({quiet:true});
+const connectionString=process.env.DATABASE_URL;
+if(!connectionString) throw new Error("DATABASE_URL não configurada.");
+const pool=new Pool({connectionString,max:12,connectionTimeoutMillis:10_000,idleTimeoutMillis:30_000,query_timeout:25_000});
+pool.on("error",err=>console.error("[collector] pg pool error:",err.message));
+const configured=Number(process.env.COLLECT_INTERVAL_MS ?? 30_000);
+const intervalMs=Number.isFinite(configured)&&configured>=10_000 ? Math.min(configured,300_000):30_000;
+const configuredConcurrency=Number(process.env.COLLECT_CONCURRENCY ?? 4);
+const concurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1 ? Math.min(configuredConcurrency,8):4;
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) throw new Error("DATABASE_URL não configurada.");
-const pool = new Pool({ connectionString, max: 12, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000, query_timeout: 25_000 });
-pool.on("error", (err) => console.error("[collector] pg pool error:", err.message));
+const stop=new AbortController();
+const heartbeat=new CollectorHeartbeat();
+let stats:SchedulerStats={activeAccounts:0,failedAccounts:0};
+let started=false;
+const publish=async()=> {
+  try { await heartbeat.publish({state:stop.signal.aborted?"stopping":!started?"starting":stats.activeAccounts?"running":"idle",...stats}); }
+  catch(error){ console.error("[collector] heartbeat write failed",error instanceof Error ? error.name : "Error"); }
+};
 
-const configured = Number(process.env.COLLECT_INTERVAL_MS ?? 30_000);
-const intervalMs = Number.isFinite(configured) && configured >= 10_000
-  ? Math.min(configured, 300_000) : 30_000;
-
-let stopping = false;
-let timer: ReturnType<typeof setTimeout> | undefined;
-let active: Promise<void> | undefined;
-
-async function tick(): Promise<void> {
+async function main(){
+  await publish();
+  const pulse=setInterval(()=>void publish(),15_000); pulse.unref();
   try {
-    const summary = await runCollectorWithLock({ db: pool, force: false });
-    const message = `[collector ${new Date().toISOString()}] durationMs=${summary.durationMs} accounts=${summary.accountsProcessed} failed=${summary.accountsFailed} cadenceSkipped=${summary.accountsSkippedByCadence} lockSkipped=${Boolean(summary.skippedBecauseRunning)} readings=${summary.readingsUpserted}`;
-    if (summary.accountsFailed > 0) console.error(message);
-    else console.log(message);
-  } catch (err) {
-    console.error("[collector] tick error:", err);
-  }
+    console.log(`Starting account scheduler (eligibility=${intervalMs/1000}s, max concurrency=${concurrency})`);
+    while(!stop.signal.aborted){
+      try {
+        await withCollectorLease({db:pool,signal:stop.signal},async lease=>{
+          started=true;
+          await runAccountScheduler({
+            signal:lease.signal,intervalMs,concurrency,
+            listAccounts:()=>listScheduledAccounts(lease.db),
+            collect:async account=>{
+              const summary=await runCollector({db:lease.db,fetchImpl:lease.fetchImpl,signal:lease.signal,accountId:account.id,force:false});
+              console.log(JSON.stringify({event:"collector-account",provider:account.provider,durationMs:summary.durationMs,processed:summary.accountsProcessed,failed:summary.accountsFailed,readings:summary.readingsUpserted}));
+              return summary;
+            },
+            watchdog:()=>runCollector({db:lease.db,fetchImpl:lease.fetchImpl,signal:lease.signal,watchdogOnly:true,force:false}),
+            onStats:value=>{stats=value;void publish();},
+            onError:(error,kind)=>console.error(`[collector] ${kind}:`,error instanceof Error ? error.message : String(error))
+          });
+          return true;
+        });
+      } catch(error){if(!stop.signal.aborted)console.error("[collector] lease loop:",error instanceof Error?error.message:String(error));}
+      started=true;
+      await delay(intervalMs,undefined,{signal:stop.signal}).catch(error=>{if(!stop.signal.aborted)throw error;});
+    }
+  } finally { clearInterval(pulse); await publish(); await pool.end(); }
 }
-
-function schedule() {
-  if (stopping) return;
-  active = tick().finally(() => {
-    active = undefined;
-    if (!stopping) timer = setTimeout(schedule, intervalMs);
-  });
-}
-
-async function shutdown() {
-  if (stopping) return;
-  stopping = true;
-  if (timer) clearTimeout(timer);
-  if (active) await active;
-  await pool.end();
-}
-
-console.log(`Starting continuous collector daemon (eligibility check=${Math.round(intervalMs / 1000)}s; manufacturer cadence preserved)...`);
-process.once("SIGINT", () => void shutdown().catch(console.error));
-process.once("SIGTERM", () => void shutdown().catch(console.error));
-schedule();
+process.once("SIGTERM",()=>stop.abort());
+process.once("SIGINT",()=>stop.abort());
+main().catch(error=>{console.error("[collector] fatal",error);process.exitCode=1;});

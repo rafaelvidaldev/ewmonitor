@@ -5,6 +5,7 @@ import { FroniusAdapter } from "../providers/fronius.js";
 import { HuaweiAdapter } from "../providers/huawei.js";
 import type { HuaweiDeviceRaw } from "../providers/huawei.map.js";
 import { IntelbrasAdapter } from "../providers/intelbras.js";
+import { createRestrictedProviderFetch, validateProviderBaseUrl } from "./provider-egress.js";
 
 export interface ProviderAccountRecord {
   id: string;
@@ -33,6 +34,9 @@ export function createProviderAdapter(
   fetchImpl?: FetchLike,
   runtimeCache?: AdapterRuntimeCache
 ): AdapterWithTest {
+  // Validate on every adapter construction, including accounts saved before this rule.
+  const baseUrl = validateProviderBaseUrl(account.provider, account.base_url);
+  const restrictedFetch = createRestrictedProviderFetch(account.provider, fetchImpl);
   switch (account.provider) {
     case "huawei": {
       const userName = String(decryptedCreds.userName ?? "");
@@ -40,7 +44,7 @@ export function createProviderAdapter(
       if (!userName || !systemCode) {
         throw new Error("Huawei credentials require userName and systemCode.");
       }
-      if (!account.base_url) {
+      if (!baseUrl) {
         throw new Error("Huawei account requires base_url.");
       }
       const cachedXsrf =
@@ -49,9 +53,9 @@ export function createProviderAdapter(
           ? { xsrfToken: runtimeCache.sessionCache.xsrfToken }
           : null;
       return new HuaweiAdapter({
-        baseUrl: account.base_url,
+        baseUrl,
         credentials: { userName, systemCode },
-        fetch: fetchImpl,
+        fetch: restrictedFetch,
         cachedDevices: runtimeCache?.huaweiDevices,
         cachedSession: cachedXsrf,
         onSessionUpdate: runtimeCache?.onSessionUpdate
@@ -67,9 +71,9 @@ export function createProviderAdapter(
         throw new Error("Fox ESS credentials require apiKey.");
       }
       return new FoxEssAdapter({
-        baseUrl: account.base_url ?? undefined,
+        baseUrl: baseUrl ?? undefined,
         credentials: { apiKey },
-        fetch: fetchImpl,
+        fetch: restrictedFetch,
       });
     }
 
@@ -88,9 +92,9 @@ export function createProviderAdapter(
         );
       }
       return new FroniusAdapter({
-        baseUrl: account.base_url ?? undefined,
+        baseUrl: baseUrl ?? undefined,
         credentials: { accessKeyId, accessKeyValue, userId, password },
-        fetch: fetchImpl,
+        fetch: restrictedFetch,
       });
     }
 
@@ -111,9 +115,9 @@ export function createProviderAdapter(
             }
           : null;
       return new IntelbrasAdapter({
-        baseUrl: account.base_url ?? undefined,
+        baseUrl: baseUrl ?? undefined,
         credentials: { email, plus },
-        fetch: fetchImpl,
+        fetch: restrictedFetch,
         cachedSession: cachedJwt,
         onSessionUpdate: runtimeCache?.onSessionUpdate
           ? (s) => runtimeCache.onSessionUpdate?.(s)

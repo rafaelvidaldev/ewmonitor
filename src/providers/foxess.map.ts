@@ -1,3 +1,4 @@
+import { measurementFromIso, telemetryTimestamp, unitIsCompatible } from "./telemetry-metadata.js";
 import type {
   DeviceKind,
   GridStatus,
@@ -55,7 +56,7 @@ function toWatts(item: FoxEssRealDataItem | undefined): number | null {
   if (num === null) return null;
   const unit = (item.unit ?? "").trim().toLowerCase();
   if (unit === "kw") return num * 1000;
-  return num;
+  return unitIsCompatible(unit, "W") ? num : null;
 }
 
 export function mapFoxEssDeviceToPlantRef(raw: FoxEssDeviceRaw): PlantRef {
@@ -130,26 +131,24 @@ export function mapFoxEssRealQueryToReading(
   const gridImportW = toWatts(byVar.get("gridConsumptionPower"));
   const gridExportW = toWatts(byVar.get("feedinPower"));
   const gridW =
-    gridImportW !== null || gridExportW !== null
-      ? (gridImportW ?? 0) - (gridExportW ?? 0)
+    gridImportW !== null && gridExportW !== null
+      ? gridImportW - gridExportW
       : null;
 
   const batChargeW = toWatts(byVar.get("batChargePower"));
   const batDischargeW = toWatts(byVar.get("batDischargePower"));
   const batteryW =
-    batChargeW !== null || batDischargeW !== null
-      ? (batDischargeW ?? 0) - (batChargeW ?? 0)
+    batChargeW !== null && batDischargeW !== null
+      ? batDischargeW - batChargeW
       : null;
 
-  const batterySoc = toFiniteNumber(byVar.get("SoC")?.value);
-  const gridVoltageV = toFiniteNumber(byVar.get("RVolt")?.value);
+  const batterySoc = unitIsCompatible(byVar.get("SoC")?.unit,"%") ? toFiniteNumber(byVar.get("SoC")?.value) : null;
+  const gridVoltageV = unitIsCompatible(byVar.get("RVolt")?.unit,"V") ? toFiniteNumber(byVar.get("RVolt")?.value) : null;
 
   const { gridStatus, workMode } = mapFoxEssStatus(byVar);
 
-  const measuredAt = result.time ? new Date(result.time) : null;
-  const hasMeasurementTime = measuredAt !== null && Number.isFinite(measuredAt.getTime());
-  const validTs = hasMeasurementTime ? measuredAt! : now;
-  const raw = { ...result, _ew_timestamp_source: hasMeasurementTime ? "measurement" : "received", _ew_received_at: now.toISOString() };
+  const {ts: validTs, metadata} = telemetryTimestamp(measurementFromIso(result.time),now);
+  const raw = { ...result, ...metadata };
 
   return {
     providerPlantId: sn,
@@ -228,8 +227,10 @@ export function mapFoxEssRealQueryToInverterReading(
 
   const mppts: MpptReading[] = [];
   for (let i = 1; i <= 8; i += 1) {
-    const v = toFiniteNumber(byVar.get(`pv${i}Volt`)?.value);
-    const a = toFiniteNumber(byVar.get(`pv${i}Current`)?.value);
+    const vItem = byVar.get(`pv${i}Volt`);
+    const v = unitIsCompatible(vItem?.unit,"V") ? toFiniteNumber(vItem?.value) : null;
+    const aItem = byVar.get(`pv${i}Current`);
+    const a = unitIsCompatible(aItem?.unit,"A") ? toFiniteNumber(aItem?.value) : null;
     const pItem = byVar.get(`pv${i}Power`);
     const pW =
       toWatts(pItem) ??
@@ -247,16 +248,14 @@ export function mapFoxEssRealQueryToInverterReading(
   const temperatureC =
     toFiniteNumber(byVar.get("invTemperation")?.value) ??
     toFiniteNumber(byVar.get("ambientTemperation")?.value);
-  const gridVoltageV = toFiniteNumber(byVar.get("RVolt")?.value);
+  const gridVoltageV = unitIsCompatible(byVar.get("RVolt")?.unit,"V") ? toFiniteNumber(byVar.get("RVolt")?.value) : null;
   const efficiencyPct =
     acPowerW !== null && dcPowerW !== null && dcPowerW > 50
       ? Number(Math.min(100, Math.max(0, (acPowerW / dcPowerW) * 100)).toFixed(2))
       : null;
 
-  const measuredAt = result.time ? new Date(result.time) : null;
-  const hasMeasurementTime = measuredAt !== null && Number.isFinite(measuredAt.getTime());
-  const validTs = hasMeasurementTime ? measuredAt! : now;
-  const raw = { ...result, _ew_timestamp_source: hasMeasurementTime ? "measurement" : "received", _ew_received_at: now.toISOString() };
+  const {ts: validTs, metadata} = telemetryTimestamp(measurementFromIso(result.time),now);
+  const raw = { ...result, ...metadata };
 
   return {
     providerPlantId: sn,
@@ -285,5 +284,6 @@ export function extractFoxEssInverterReadingsFromRaw(
   if (!raw || typeof raw !== "object") return [];
   const rec = raw as FoxEssRealQueryResult;
   if (!Array.isArray(rec.datas) || rec.datas.length === 0) return [];
-  return [mapFoxEssRealQueryToInverterReading(providerPlantId, rec, ts)];
+  const received = measurementFromIso(rec._ew_received_at) ?? ts;
+  return [mapFoxEssRealQueryToInverterReading(providerPlantId, rec, received)];
 }

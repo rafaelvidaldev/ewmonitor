@@ -1,3 +1,4 @@
+import { telemetryTimestamp } from "./telemetry-metadata.js";
 import type {
   DeviceKind,
   GridStatus,
@@ -236,10 +237,11 @@ export function mapHuaweiRealKpiToReading(
     gridVoltageV,
     gridStatus,
     workMode,
-    raw:
-      deviceKpis.length > 0
-        ? { station: item, devices: deviceKpis }
-        : item,
+    // The real-time response has no verified device measurement timestamp.
+    raw: {
+      ...(deviceKpis.length > 0 ? { station: item, devices: deviceKpis } : item),
+      ...telemetryTimestamp(null,now).metadata,
+    },
   };
 }
 
@@ -327,7 +329,7 @@ export function extractHuaweiInverterReadingsFromRaw(
       efficiencyPct: effPct,
       gridVoltageV,
       mppts,
-      raw: dev.kpi ?? {},
+      raw: { ...dev.kpi, ...telemetryTimestamp(null,ts).metadata },
     });
   }
 

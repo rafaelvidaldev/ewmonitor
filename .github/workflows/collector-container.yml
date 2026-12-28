@@ -1,0 +1,34 @@
+name: Collector container
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile.collector'
+      - 'compose.collector.yml'
+      - 'src/**'
+      - 'package*.json'
+      - '.github/workflows/collector-container.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ewmonitor-container
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate Compose and build container
+        run: |
+          cp .env.example .env.local
+          docker compose -f compose.collector.yml config --quiet
+          docker build -f Dockerfile.collector -t ewmonitor-collector:ci .
+          rm -f .env.local
+      - name: Check non-root execution and healthcheck contract (no production credentials)
+        run: |
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 --entrypoint node ewmonitor-collector:ci -e 'if (process.getuid()===0) process.exit(1); const fs=require("node:fs"); fs.writeFileSync("/tmp/ewmonitor-collector-heartbeat.json", JSON.stringify({schemaVersion:1,state:"idle",updatedAt:new Date().toISOString()})); require("node:child_process").execFileSync("node",["dist/src/operations/healthcheck.js"],{stdio:"inherit"});'
+          if docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 --entrypoint node ewmonitor-collector:ci dist/src/operations/healthcheck.js; then
+            echo "Healthcheck must fail without heartbeat"; exit 1
+          fi

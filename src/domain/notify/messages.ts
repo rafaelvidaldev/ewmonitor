@@ -54,7 +54,7 @@ export function formatAlertMessage(
             : "mais de 30 min";
         return {
           title: "Usina sem comunicação",
-          body: `${plantLabel} está sem enviar dados há ${mins}. Verifique a internet do local.`,
+          body: `Não recebemos dados recentes de ${plantLabel} há ${mins}. A causa ainda não foi confirmada; pode ser comunicação, fabricante ou equipamento.`,
         };
       }
       case "inverter_fault":
@@ -78,7 +78,7 @@ export function formatAlertMessage(
             : 15;
         return {
           title: `Queda regional em ${cityLabel}`,
-          body: `${count} usinas em ${cityLabel} ficaram sem energia da rede elétrica ou offline nos últimos ${win} min.`,
+          body: `${count} usinas em ${cityLabel} indicaram interrupção da rede elétrica nos últimos ${win} min. A causa regional ainda precisa de confirmação.`,
         };
       }
       case "string_loss": {
@@ -108,7 +108,7 @@ export function formatAlertMessage(
     case "grid_outage":
       return {
         title: "Fornecimento da rede restabelecido",
-        body: `A fornecimento da rede foi restabelecido em ${plantLabel}.`,
+        body: `O fornecimento da rede foi restabelecido em ${plantLabel}.`,
       };
     case "low_battery_backup":
       return {
@@ -133,7 +133,7 @@ export function formatAlertMessage(
     case "regional_outage":
       return {
         title: `Queda regional normalizada (${cityLabel})`,
-        body: `As usinas de ${cityLabel} voltaram ao normal.`,
+        body: `Novas medições indicam que a ocorrência regional em ${cityLabel} deixou de atingir o limiar configurado.`,
       };
     case "string_loss":
     case "string_deviation":

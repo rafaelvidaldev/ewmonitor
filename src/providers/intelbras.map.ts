@@ -1,3 +1,4 @@
+import { measurementFromIso, telemetryTimestamp } from "./telemetry-metadata.js";
 import type {
   DeviceKind,
   GridStatus,
@@ -200,10 +201,7 @@ export function mapIntelbrasReading(
       ? (d.metrics as Record<string, unknown>)
       : null;
   const latestPac = extractLatestRecordValue(pacRecords);
-  const lastRecTs =
-    typeof d.last_record === "string" ? new Date(d.last_record) : null;
-  const validLastRecTs =
-    lastRecTs && !Number.isNaN(lastRecTs.getTime()) ? lastRecTs : null;
+  const validLastRecTs = measurementFromIso(d.last_record);
   const metricsPac =
     toFiniteNumber(metrics?.currentPower) ?? toFiniteNumber(metrics?.power);
 
@@ -223,9 +221,9 @@ export function mapIntelbrasReading(
       toFiniteNumber(d.power) ??
       toFiniteNumber(d.current_power);
 
-  const ts = preferMetricsOverRecords
-    ? validLastRecTs ?? now
-    : latestPac.ts ?? validLastRecTs ?? now;
+  // Do not use a different source's timestamp to make an undated PV sample fresh.
+  const pvTimestamp = preferMetricsOverRecords || latestPac.value === null ? validLastRecTs : latestPac.ts;
+  const {ts,metadata}=telemetryTimestamp(pvTimestamp,now);
 
   const isOffgrid = Boolean(d.offgrid);
   const batterySoc =
@@ -287,7 +285,7 @@ export function mapIntelbrasReading(
     gridVoltageV: null,
     gridStatus,
     workMode,
-    raw: { detail: d, pacRecords },
+    raw: { detail: d, pacRecords, ...metadata },
   };
 }
 

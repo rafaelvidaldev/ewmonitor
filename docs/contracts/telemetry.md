@@ -17,13 +17,13 @@ A origem é a resposta do fabricante; `src/domain/types.ts` e `src/domain/adapte
 
 ### Sentido dos fluxos
 
-A representação Clareza 3D usa + exportação à rede e + carregamento da bateria. Fronius/Fox ESS legados usam sinais invertidos nessa representação; Huawei usa convenção mapeada conforme API. Intelbras não fornece necessariamente esses dados. Validar no mapper e em fixtures de cada fabricante, sem pressupor que o banco histórico já esteja normalizado. Alvo: um ponto único de normalização versionado, compatível com histórico e clientes legados (não alterar sinais silenciosamente).
+A representação Clareza 3D usa + exportação à rede e + carregamento da bateria. Fronius/Fox ESS legados usam sinais invertidos nessa representação; Huawei usa convenção mapeada conforme API. Intelbras não fornece necessariamente esses dados. Validar no mapper e em fixtures de cada fabricante, sem pressupor que o banco histórico já esteja normalizado. O contrato adicional `telemetry.schemaVersion = 2` projeta +exportação de rede e +carga de bateria para fabricantes com direção conhecida; fabricante/direção não validada retorna qualidade `unverified_direction`. Não altera os valores históricos v1.
 
 ### Tempo e qualidade
 
 - Horário de medição (do equipamento/fabricante) e recebimento (coletor) são conceitos separados. Um timestamp de recebimento não prova medição contemporânea; quando indisponível, marcar origem de horário e apresentar incerteza.
 - `last_ts` é o horário do último registro, não a hora da consulta HTTP nem garantia de conexão. Exibir idade e indisponibilidade; diferenciar falha do fornecedor, comunicação, atraso e ausência. Atualizar somente com um registro válido; não animar fluxos simulados em falhas.
-- Proposta versionada: `measuredAt` nullable, `receivedAt` e `timestampSource` explícitos; qualidade/fonte dos campos, sem perder o timestamp legado até adaptação dos apps. Formalizar schema com testes de compatibilidade antes de migrar histórico.
+- Contrato v2 implementado em `src/domain/telemetry-contract.ts`: `measuredAt` nullable, `receivedAt`, `recordedAt`, `timestampSource` (measurement/received/unknown), recordState/measurementState e metrics com value, unit, quality (reported/missing/invalid/unverified_direction). Por compatibilidade os campos v1 permanecem; não atribuir horário de medição ao registro legado sem origem verificável. Qualidade/fase por medição individual e persistência de ambos os timestamps em colunas próprias seguem como evolução compatível.
 - O indicador de cobertura informa quantas plantas forneceram dados na janela configurada, não SLA do fabricante. Para métricas diárias usar fuso da planta, não UTC nem fuso do celular.
 
 ### Capacidades e estados

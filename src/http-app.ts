@@ -1,21 +1,32 @@
 import { resolvePlantCapabilities } from "./domain/plant-capabilities.js";
+import { telemetryContractV2 } from "./domain/telemetry-contract.js";
 import http from "node:http";
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { PORT } from "./env.js";
 import { checkDbHealth, getAuthUserById, pool, withUserRls } from "./db.js";
 import {
   authBaseUrl,
   authClient,
-  authJwksUrl,
   verifyBearerToken,
 } from "./auth.js";
 import {
-  DEFAULT_ALERT_PARAMS,
   mergeAlertParams,
   type PartialAlertRuleParams,
 } from "./domain/alerts/params.js";
 import type { ProviderKind } from "./domain/types.js";
 import { runCollectorWithLock } from "./services/collect-lock.js";
 import { createProviderAdapter } from "./services/provider-factory.js";
+import { isSupportedProvider, validateProviderBaseUrl } from "./services/provider-egress.js";
+import {
+  HttpError, readJsonBody, parseUuid, parseUuidList, parseBoolean, parseRecord,
+  boundedText, parseEmail, parsePassword, ownerTransaction, tenantScope,
+  assertTenantAdmin, assertTenantCustomer, assertTenantPlants,
+} from "./http/security.js";
+import {
+  parseAlertMode, parseAlertParams, parseAlertType, parsePlantConfig,
+  parseProviderCredentials, parseQuietTime, parseTariff,
+} from "./http/validation.js";
 import {
   decryptCredentialPayload,
   encryptCredentialPayload,
@@ -35,7 +46,12 @@ function isAllowedOrigin(origin: string): boolean {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  return [...DEFAULT_ALLOWED_ORIGINS, ...extra].includes(origin);
+  const deploymentOrigins = [
+    process.env.APP_ORIGIN,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined,
+  ].filter((value): value is string => Boolean(value));
+  return [...DEFAULT_ALLOWED_ORIGINS, ...deploymentOrigins, ...extra].includes(origin);
 }
 
 function setCorsHeaders(res: http.ServerResponse, origin?: string): void {
@@ -72,18 +88,6 @@ function sendJson(
   res.end(payload);
 }
 
-async function readJsonBody(
-  req: http.IncomingMessage
-): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
-  if (!raw) return {};
-  return JSON.parse(raw) as Record<string, unknown>;
-}
-
 async function authenticateRequest(
   req: http.IncomingMessage
 ): Promise<{ userId: string; email: string | null } | null> {
@@ -93,9 +97,9 @@ async function authenticateRequest(
 
   try {
     const payload = await verifyBearerToken(match[1]);
-    if (typeof payload.sub !== "string" || !payload.sub) return null;
+    const userId = parseUuid(payload.sub, "userId");
     return {
-      userId: payload.sub,
+      userId,
       email: typeof payload.email === "string" ? payload.email : null,
     };
   } catch {
@@ -118,6 +122,7 @@ async function requireTenantAdmin(
 }
 
 async function applyPlantConfigForCustomer(
+  client: PoolClient,
   tenantId: string,
   plantIds: string[],
   rawConfig: unknown
@@ -145,7 +150,7 @@ async function applyPlantConfigForCustomer(
 
   if (!prop && !sys && !hasMeterProvided) return;
 
-  await pool.query(
+  await client.query(
     `UPDATE monitor.plants
      SET
        property_type = COALESCE($3::text, property_type),
@@ -169,56 +174,66 @@ async function applyPlantConfigForCustomer(
   );
 }
 
+/** provider_accounts RLS is admin-only. Project just the manufacturer type for already
+ * authorized plant IDs; never expose base URLs, provider secrets or other account fields.
+ * This query runs after the RLS transaction so it cannot exhaust the pool by nesting it. */
+async function authorizedPlantProviders(actorId: string, plantIds: string[]): Promise<Map<string, string>> {
+  if (!plantIds.length) return new Map();
+  const result = await pool.query<{ id: string; provider: string }>(
+    `SELECT p.id, a.provider FROM monitor.plants p
+     JOIN monitor.provider_accounts a ON a.id = p.provider_account_id AND a.tenant_id = p.tenant_id
+     JOIN monitor.members m ON m.tenant_id = p.tenant_id AND m.user_id = $1
+     WHERE p.id = ANY($2::uuid[]) AND (
+       m.role IN ('admin', 'tecnico') OR (m.role = 'cliente' AND EXISTS (
+         SELECT 1 FROM monitor.plant_customers pc WHERE pc.plant_id = p.id AND pc.user_id = m.user_id
+       ))
+     )`, [actorId, plantIds]);
+  return new Map(result.rows.map(r => [r.id, r.provider]));
+}
+
 export async function handleRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse
 ): Promise<void> {
   const method = req.method ?? "GET";
   const origin = req.headers.origin;
-  const proto = String(req.headers["x-forwarded-proto"] ?? "http");
-  const isHttps = proto === "https";
-  const url = new URL(
-    req.url ?? "/",
-    `${proto}://${req.headers.host ?? "localhost"}`
-  );
-
-  if (method === "OPTIONS") {
-    setCorsHeaders(res, origin);
-    res.writeHead(204);
-    res.end();
-    return;
-  }
-
+  const requestId = randomUUID();
+  res.setHeader("x-request-id", requestId);
+  const isHttps = String(req.headers["x-forwarded-proto"] ?? "http") === "https"
+    || process.env.NODE_ENV === "production";
   try {
+      const url = new URL(req.url ?? "/", "http://request.invalid");
+      if (origin && !isAllowedOrigin(origin)) throw new HttpError(403, "Origem não autorizada.");
+      if (method === "OPTIONS") {
+        setCorsHeaders(res, origin);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       // ------------------------------------------------------------------
       // Public health & auth proxy routes
       // ------------------------------------------------------------------
       if (method === "GET" && url.pathname === "/health") {
-        const db = await checkDbHealth();
-        sendJson(
-          res,
-          200,
-          {
-            status: "ok",
-            services: {
-              postgres: db,
-              auth: { baseUrl: authBaseUrl, jwksUrl: authJwksUrl },
-            },
-          },
-          origin
-        );
+        let healthy = true;
+        try { await checkDbHealth(); } catch { healthy = false; }
+        sendJson(res, healthy ? 200 : 503, {
+          status: healthy ? "ok" : "unavailable",
+          version: process.env.EWMONITOR_VERSION || process.env.npm_package_version || "0.1.0",
+          commit: process.env.VERCEL_GIT_COMMIT_SHA || process.env.EWMONITOR_BUILD_SHA || null,
+          services: { postgres: { status: healthy ? "ok" : "unavailable" } },
+        }, origin);
         return;
       }
 
       if (method === "POST" && url.pathname === "/auth/sign-up") {
         const body = await readJsonBody(req);
         const result = await authClient.signUp.email({
-          email: String(body.email ?? ""),
-          password: String(body.password ?? ""),
-          name: String(body.name ?? ""),
+          email: parseEmail(body.email),
+          password: parsePassword(body.password),
+          name: boundedText(body.name, "Nome", 120),
         });
         if (result.error) {
-          sendJson(res, 400, { error: result.error }, origin);
+          sendJson(res, 400, { error: "Não foi possível criar a conta." }, origin);
           return;
         }
         sendJson(res, 201, { data: result.data }, origin);
@@ -235,9 +250,10 @@ export async function handleRequest(
             "content-type": "application/json",
             origin: authOrigin,
           },
+          signal: AbortSignal.timeout(15000),
           body: JSON.stringify({
-            email: String(body.email ?? ""),
-            password: String(body.password ?? ""),
+            email: parseEmail(body.email),
+            password: typeof body.password === "string" && body.password.length > 0 && body.password.length <= 256 ? body.password : (() => { throw new HttpError(400, "Senha inválida."); })(),
           }),
         });
         const signInJson = (await signInRes.json().catch(() => ({}))) as Record<
@@ -245,7 +261,7 @@ export async function handleRequest(
           unknown
         >;
         if (!signInRes.ok) {
-          sendJson(res, 401, { error: signInJson }, origin);
+          sendJson(res, 401, { error: "E-mail ou senha inválidos." }, origin);
           return;
         }
 
@@ -262,6 +278,7 @@ export async function handleRequest(
         if (cookies) {
           const tokRes = await fetch(`${authBaseUrl}/token`, {
             method: "GET",
+            signal: AbortSignal.timeout(15000),
             headers: {
               cookie: cookies,
               origin: authOrigin,
@@ -282,7 +299,12 @@ export async function handleRequest(
           );
         }
 
-        sendJson(res, 200, { data: signInJson, token, sessionToken }, origin);
+        // The web client uses the HttpOnly cookie. Return the refresh credential only
+        // to non-browser/native clients; never include the raw authentication response.
+        const authUser = typeof signInJson.user === "object" && signInJson.user !== null
+          ? signInJson.user as Record<string, unknown> : null;
+        const data = { user: authUser ? { id: authUser.id, email: authUser.email, name: authUser.name } : null };
+        sendJson(res, 200, { data, token, sessionToken: origin ? null : sessionToken }, origin);
         return;
       }
 
@@ -294,15 +316,17 @@ export async function handleRequest(
             ? req.headers["x-neon-session"].trim()
             : "";
         const encoded = cookieMatch?.[1] ?? headerSession;
-        if (!encoded) {
+        if (!encoded || encoded.length > 12000 || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
           sendJson(res, 401, { error: "Session expired" }, origin);
           return;
         }
         const authOrigin =
           origin ?? process.env.APP_ORIGIN ?? "https://ewmonitor-nu.vercel.app";
         const neonCookies = Buffer.from(encoded, "base64url").toString("utf8");
+        if (!neonCookies || /[\x00-\x1f\x7f]/.test(neonCookies)) throw new HttpError(401, "Sessão expirada.");
         const tokRes = await fetch(`${authBaseUrl}/token`, {
           method: "GET",
+          signal: AbortSignal.timeout(15000),
           headers: {
             cookie: neonCookies,
             origin: authOrigin,
@@ -393,7 +417,9 @@ export async function handleRequest(
           const r = await client.query(
             `SELECT m.tenant_id, m.role, t.name AS tenant_name, t.slug AS tenant_slug
              FROM monitor.members m
-             JOIN monitor.tenants t ON t.id = m.tenant_id`
+             JOIN monitor.tenants t ON t.id = m.tenant_id
+             WHERE m.user_id = $1
+             ORDER BY m.tenant_id`, [auth.userId]
           );
           return r.rows;
         });
@@ -428,20 +454,22 @@ export async function handleRequest(
                     pa.provider,
                     lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
                     lr.battery_soc, lr.grid_voltage_v, lr.grid_status, lr.work_mode,
+                    lr.raw->>'_ew_timestamp_source' AS timestamp_source,
+                    lr.raw->>'_ew_received_at' AS received_at,
                     COALESCE(
                       CASE WHEN (lr.ts AT TIME ZONE p.timezone)::date = (now() AT TIME ZONE p.timezone)::date
-                        THEN NULLIF(lr.raw->'station'->'dataItemMap'->>'day_power', '')::numeric END,
+                        THEN CASE WHEN lr.raw->'station'->'dataItemMap'->>'day_power' ~ '^[+-]?[0-9]{1,16}([.][0-9]{1,12})?$' THEN (lr.raw->'station'->'dataItemMap'->>'day_power')::numeric END END,
                       CASE WHEN (lr.ts AT TIME ZONE p.timezone)::date = (now() AT TIME ZONE p.timezone)::date
-                        THEN NULLIF(lr.raw->'dataItemMap'->>'day_power', '')::numeric END,
+                        THEN CASE WHEN lr.raw->'dataItemMap'->>'day_power' ~ '^[+-]?[0-9]{1,16}([.][0-9]{1,12})?$' THEN (lr.raw->'dataItemMap'->>'day_power')::numeric END END,
                       ed.generated_kwh
                     ) AS today_kwh,
                     COALESCE(
-                      NULLIF(lr.raw->'station'->'dataItemMap'->>'month_power', '')::numeric,
-                      NULLIF(lr.raw->'dataItemMap'->>'month_power', '')::numeric
+                      CASE WHEN lr.raw->'station'->'dataItemMap'->>'month_power' ~ '^[+-]?[0-9]{1,16}([.][0-9]{1,12})?$' THEN (lr.raw->'station'->'dataItemMap'->>'month_power')::numeric END,
+                      CASE WHEN lr.raw->'dataItemMap'->>'month_power' ~ '^[+-]?[0-9]{1,16}([.][0-9]{1,12})?$' THEN (lr.raw->'dataItemMap'->>'month_power')::numeric END
                     ) AS month_kwh,
                     COALESCE(
-                      NULLIF(lr.raw->'station'->'dataItemMap'->>'total_power', '')::numeric,
-                      NULLIF(lr.raw->'dataItemMap'->>'total_power', '')::numeric
+                      CASE WHEN lr.raw->'station'->'dataItemMap'->>'total_power' ~ '^[+-]?[0-9]{1,16}([.][0-9]{1,12})?$' THEN (lr.raw->'station'->'dataItemMap'->>'total_power')::numeric END,
+                      CASE WHEN lr.raw->'dataItemMap'->>'total_power' ~ '^[+-]?[0-9]{1,16}([.][0-9]{1,12})?$' THEN (lr.raw->'dataItemMap'->>'total_power')::numeric END
                     ) AS total_kwh,
                     (SELECT count(*)::int FROM monitor.devices d WHERE d.plant_id = p.id) AS device_count,
                     (SELECT count(*)::int FROM monitor.alerts a WHERE a.plant_id = p.id AND a.status <> 'resolvido') AS open_alert_count,
@@ -463,42 +491,54 @@ export async function handleRequest(
               AND ed.day = (now() AT TIME ZONE COALESCE(p.timezone, 'America/Sao_Paulo'))::date
              ORDER BY p.name ASC`
           );
-          return r.rows.map((p) => {
-            const capabilities = resolvePlantCapabilities(p);
-            return { ...p, kind: capabilities.hasBattery ? "hybrid" : "on_grid", has_battery: capabilities.hasBattery, capabilities };
-          });
+          return r.rows;
         });
-        sendJson(res, 200, { plants }, origin);
+        const fallbackProviders = await authorizedPlantProviders(auth.userId, plants.filter(p => !p.provider).map(p => p.id));
+        const plantPayload = plants.map(p => {
+          const provider = p.provider ?? fallbackProviders.get(p.id) ?? null;
+          const row = { ...p, provider };
+          const capabilities = resolvePlantCapabilities(row);
+          return { ...row, kind: capabilities.hasBattery ? "hybrid" : "on_grid",
+            has_battery: capabilities.hasBattery, capabilities, telemetry: telemetryContractV2(row) };
+        });
+        sendJson(res, 200, { plants: plantPayload }, origin);
         return;
       }
 
       // Lightweight read-only polling for a single authorized plant. Never invokes manufacturer APIs.
-      const liveMatch = /^\/api\/plants\/([0-9a-f-]{36})\/live$/i.exec(url.pathname);
+      const liveMatch = /^\/api\/plants\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/live$/i.exec(url.pathname);
       if (method === "GET" && liveMatch) {
         const live = await withUserRls(auth.userId, async (client) => {
           const result = await client.query(
-            `SELECT p.id, lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
-                    lr.battery_soc, lr.grid_status, lr.work_mode
+            `SELECT p.id, pa.provider, lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
+                    lr.battery_soc, lr.grid_voltage_v, lr.grid_status, lr.work_mode,
+                    lr.raw->>'_ew_timestamp_source' AS timestamp_source,
+                    lr.raw->>'_ew_received_at' AS received_at
              FROM monitor.plants p
+             LEFT JOIN monitor.provider_accounts pa ON pa.id = p.provider_account_id
              LEFT JOIN LATERAL (
-               SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_status, work_mode
+               SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_voltage_v, grid_status, work_mode, raw
                FROM monitor.readings WHERE plant_id = p.id ORDER BY ts DESC LIMIT 1
              ) lr ON true
              WHERE p.id = $1 AND p.active = true`, [liveMatch[1]]
           );
           return result.rows[0] ?? null;
         });
-        sendJson(res, live ? 200 : 404, live ? { plant: live } : { error: "Usina não encontrada." }, origin);
+        if (!live) { sendJson(res, 404, { error: "Usina não encontrada." }, origin); return; }
+        const provider = live.provider ?? (await authorizedPlantProviders(auth.userId, [live.id])).get(live.id) ?? null;
+        const row = { ...live, provider };
+        sendJson(res, 200, { plant: { ...row, telemetry: telemetryContractV2(row) } }, origin);
         return;
       }
 
       // GET /api/plants/:id?range=day|week|month — plant detail + devices + MPPT configs + inverter readings + prev day + daily energy + alerts
-      const plantDetailMatch = /^\/api\/plants\/([0-9a-f-]{36})$/i.exec(
+      const plantDetailMatch = /^\/api\/plants\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
         url.pathname
       );
       if (method === "GET" && plantDetailMatch) {
         const plantId = plantDetailMatch[1];
         const range = url.searchParams.get("range") ?? "day";
+        if (!["day", "week", "month"].includes(range)) throw new HttpError(400, "Período inválido.");
         const intervalSql =
           range === "month"
             ? "30 days"
@@ -650,12 +690,24 @@ export async function handleRequest(
           sendJson(res, 404, { error: "Plant not found" }, origin);
           return;
         }
-        sendJson(res, 200, detail, origin);
+        const provider = detail.plant.provider ?? (await authorizedPlantProviders(auth.userId, [detail.plant.id])).get(detail.plant.id) ?? null;
+        const plant = { ...detail.plant, provider };
+        const capabilities = resolvePlantCapabilities({
+          ...plant, ...(detail.latestReading ?? {}),
+          battery_detected: detail.devices.some(d => d.kind === "battery"),
+          meter_detected: detail.devices.some(d => d.kind === "meter"),
+          micro_detected: detail.devices.some(d => d.kind === "inverter" && /^(Hoymiles\s+)?(HMS|HMT)-/i.test(d.model ?? "")),
+        });
+        const latestReading = detail.latestReading ? {
+          ...detail.latestReading,
+          telemetry: telemetryContractV2({ ...detail.latestReading, provider, raw: detail.latestRaw }),
+        } : null;
+        sendJson(res, 200, { ...detail, plant: { ...plant, has_battery: capabilities.hasBattery, capabilities }, latestReading }, origin);
         return;
       }
 
       // Record a technician-confirmed export configuration. Never sends a command to an inverter.
-      const exportMatch = /^\/api\/plants\/([0-9a-f-]{36})\/export-mode$/i.exec(url.pathname);
+      const exportMatch = /^\/api\/plants\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/export-mode$/i.exec(url.pathname);
       if (method === "PATCH" && exportMatch) {
         const body = await readJsonBody(req);
         const mode = body.exportMode;
@@ -663,21 +715,16 @@ export async function handleRequest(
           sendJson(res, 400, { error: "Informe um modo de exportação válido ou desconhecido (null)." }, origin);
           return;
         }
-        const result = await pool.query<{ tenant_id: string; supported: boolean }>(
-          `SELECT tenant_id, (to_jsonb(p) ? 'export_mode') AS supported FROM monitor.plants p WHERE id = $1`,
-          [exportMatch[1]]
-        );
-        const plant = result.rows[0];
-        if (!plant || !(await requireTenantAdmin(auth.userId, plant.tenant_id))) {
-          sendJson(res, 403, { error: "Apenas o administrador da usina pode confirmar esta configuração." }, origin);
-          return;
-        }
-        if (!plant.supported) {
-          sendJson(res, 409, { error: "Atualização do banco de dados necessária para configurar o modo de exportação." }, origin);
-          return;
-        }
-        await pool.query("UPDATE monitor.plants SET export_mode = $2 WHERE id = $1 AND tenant_id = $3",
-          [exportMatch[1], mode, plant.tenant_id]);
+        await ownerTransaction(pool, async client => {
+          const plant = (await client.query<{ tenant_id: string; supported: boolean }>(
+            `SELECT p.tenant_id, (to_jsonb(p) ? 'export_mode') AS supported FROM monitor.plants p
+             JOIN monitor.members m ON m.tenant_id = p.tenant_id AND m.user_id = $2 AND m.role = 'admin'
+             WHERE p.id = $1 FOR UPDATE OF p FOR SHARE OF m`, [exportMatch[1], auth.userId])).rows[0];
+          if (!plant) throw new HttpError(404, "Usina não encontrada.");
+          if (!plant.supported) throw new HttpError(409, "Atualização do banco de dados necessária para configurar o modo de exportação.");
+          await client.query("UPDATE monitor.plants SET export_mode = $2 WHERE id = $1 AND tenant_id = $3",
+            [exportMatch[1], mode, plant.tenant_id]);
+        });
         sendJson(res, 200, { ok: true, exportMode: mode }, origin);
         return;
       }
@@ -700,7 +747,7 @@ export async function handleRequest(
       }
 
       // PATCH /api/alerts/:id (acknowledge / resolve — RLS enforces staff only)
-      const alertPatchMatch = /^\/api\/alerts\/([0-9a-f-]{36})$/i.exec(
+      const alertPatchMatch = /^\/api\/alerts\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
         url.pathname
       );
       if (method === "PATCH" && alertPatchMatch) {
@@ -745,20 +792,26 @@ export async function handleRequest(
       // POST /api/push-tokens & DELETE /api/push-tokens (self-only via RLS)
       if (method === "POST" && url.pathname === "/api/push-tokens") {
         const body = await readJsonBody(req);
-        const expoToken = String(body.expoToken ?? "").trim();
-        const platform = String(body.platform ?? "unknown").trim();
-        if (!expoToken) {
-          sendJson(res, 400, { error: "expoToken is required" }, origin);
-          return;
-        }
-
-        await withUserRls(auth.userId, async (client) => {
+        const expoToken = boundedText(body.expoToken, "expoToken", 512);
+        const platform = boundedText(body.platform ?? "unknown", "platform", 32);
+        if (!/^(?:ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/.test(expoToken)) throw new HttpError(400, "Token de notificação inválido.");
+        await ownerTransaction(pool, async client => {
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [expoToken]);
+          await client.query("DELETE FROM monitor.push_tokens WHERE expo_token = $1 AND user_id <> $2", [expoToken, auth.userId]);
           await client.query(
             `INSERT INTO monitor.push_tokens (user_id, expo_token, platform, updated_at)
              VALUES ($1, $2, $3, now())
              ON CONFLICT (user_id, expo_token) DO UPDATE SET platform = EXCLUDED.platform, updated_at = now()`,
-            [auth.userId, expoToken, platform]
-          );
+            [auth.userId, expoToken, platform]);
+        });
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+      if (method === "DELETE" && url.pathname === "/api/push-tokens") {
+        const body = await readJsonBody(req);
+        const expoToken = boundedText(body.expoToken, "expoToken", 512);
+        await withUserRls(auth.userId, async client => {
+          await client.query("DELETE FROM monitor.push_tokens WHERE user_id = $1 AND expo_token = $2", [auth.userId, expoToken]);
         });
         sendJson(res, 200, { ok: true }, origin);
         return;
@@ -780,12 +833,16 @@ export async function handleRequest(
 
       if (method === "PUT" && url.pathname === "/api/alert-settings") {
         const body = await readJsonBody(req);
-        const items = Array.isArray(body.settings) ? body.settings : [];
+        if (!Array.isArray(body.settings) || body.settings.length > 20) {
+          throw new HttpError(400, "settings deve ser uma lista de até 20 itens.");
+        }
+        const items = body.settings.map(item => {
+          const rec = parseRecord(item, "setting");
+          return { type: parseAlertType(rec.type), enabled: parseBoolean(rec.enabled, "enabled"),
+            quietStart: parseQuietTime(rec.quiet_start), quietEnd: parseQuietTime(rec.quiet_end) };
+        });
         await withUserRls(auth.userId, async (client) => {
           for (const item of items) {
-            const rec = item as Record<string, unknown>;
-            const type = String(rec.type ?? "");
-            if (!type) continue;
             await client.query(
               `INSERT INTO monitor.alert_settings (user_id, type, enabled, quiet_start, quiet_end)
                VALUES ($1, $2, $3, $4, $5)
@@ -793,13 +850,7 @@ export async function handleRequest(
                  enabled = EXCLUDED.enabled,
                  quiet_start = EXCLUDED.quiet_start,
                  quiet_end = EXCLUDED.quiet_end`,
-              [
-                auth.userId,
-                type,
-                Boolean(rec.enabled ?? true),
-                rec.quiet_start ? String(rec.quiet_start) : null,
-                rec.quiet_end ? String(rec.quiet_end) : null,
-              ]
+              [auth.userId, item.type, item.enabled, item.quietStart, item.quietEnd]
             );
           }
         });
@@ -828,51 +879,23 @@ export async function handleRequest(
 
       // DELETE /api/integrations/:accountId — admin only, only when account has 0 linked plants
       const deleteAccMatch =
-        /^\/api\/integrations\/([0-9a-f-]{36})$/i.exec(url.pathname);
+        /^\/api\/integrations\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(url.pathname);
       if (method === "DELETE" && deleteAccMatch) {
-        const accountId = deleteAccMatch[1];
-        const accRes = await pool.query<{
-          id: string;
-          tenant_id: string;
-          vault_secret_id: string | null;
-          plant_count: number;
-        }>(
-          `SELECT pa.id, pa.tenant_id, pa.vault_secret_id,
-                  (SELECT count(*)::int FROM monitor.plants p WHERE p.provider_account_id = pa.id) AS plant_count
-           FROM monitor.provider_accounts pa
-           WHERE pa.id = $1`,
-          [accountId]
-        );
-        const acc = accRes.rows[0];
-        if (!acc) {
-          sendJson(res, 404, { error: "Integração não encontrada." }, origin);
-          return;
-        }
-        if (!(await requireTenantAdmin(auth.userId, acc.tenant_id))) {
-          sendJson(res, 403, { error: "Admin role required" }, origin);
-          return;
-        }
-        if (acc.plant_count > 0) {
-          sendJson(
-            res,
-            409,
-            {
-              error: `Esta integração possui ${acc.plant_count} usina(s) vinculada(s) e não pode ser removida.`,
-            },
-            origin
-          );
-          return;
-        }
-
-        await pool.query("DELETE FROM monitor.provider_accounts WHERE id = $1", [
-          acc.id,
-        ]);
-        if (acc.vault_secret_id) {
-          await pool.query(
-            "DELETE FROM monitor.provider_secrets WHERE id = $1",
-            [acc.vault_secret_id]
-          );
-        }
+        const accountId = parseUuid(deleteAccMatch[1], "accountId");
+        await ownerTransaction(pool, async client => {
+          const account = (await client.query<{ id: string; tenant_id: string; vault_secret_id: string | null }>(
+            `SELECT pa.id, pa.tenant_id, pa.vault_secret_id
+             FROM monitor.provider_accounts pa JOIN monitor.members m
+               ON m.tenant_id = pa.tenant_id AND m.user_id = $2 AND m.role = 'admin'
+             WHERE pa.id = $1 FOR UPDATE OF pa FOR SHARE OF m`, [accountId, auth.userId])).rows[0];
+          if (!account) throw new HttpError(404, "Integração não encontrada.");
+          const linked = await client.query("SELECT 1 FROM monitor.plants WHERE provider_account_id = $1 LIMIT 1", [account.id]);
+          if (linked.rows.length) throw new HttpError(409, "A integração possui usinas vinculadas e não pode ser removida.");
+          await client.query("DELETE FROM monitor.provider_accounts WHERE id = $1 AND tenant_id = $2", [account.id, account.tenant_id]);
+          if (account.vault_secret_id) await client.query(
+            `DELETE FROM monitor.provider_secrets s WHERE id = $1
+              AND NOT EXISTS (SELECT 1 FROM monitor.provider_accounts a WHERE a.vault_secret_id = s.id)`, [account.vault_secret_id]);
+        });
         sendJson(res, 200, { ok: true }, origin);
         return;
       }
@@ -883,51 +906,35 @@ export async function handleRequest(
         url.pathname === "/api/integrations/credentials"
       ) {
         const body = await readJsonBody(req);
-        const tenantId = String(body.tenantId ?? "");
-        const provider = String(body.provider ?? "") as ProviderKind;
-        const label = String(body.label ?? "").trim();
-        const baseUrl = body.baseUrl ? String(body.baseUrl).trim() : null;
-        const credentials = (body.credentials ?? {}) as Record<string, unknown>;
+        const tenantId = parseUuid(body.tenantId, "tenantId");
+        const provider = body.provider;
+        if (!isSupportedProvider(provider)) throw new HttpError(400, "Fabricante não suportado.");
+        const label = boundedText(body.label, "label", 120);
+        let baseUrl: string | null;
+        try { baseUrl = validateProviderBaseUrl(provider, body.baseUrl); }
+        catch { throw new HttpError(400, "Informe uma URL HTTPS da API oficial do fabricante."); }
+        const credentials = parseProviderCredentials(provider, body.credentials);
 
-        if (!tenantId || !provider || !label) {
-          sendJson(
-            res,
-            400,
-            { error: "tenantId, provider and label are required" },
-            origin
-          );
-          return;
-        }
-
-        const isAdmin = await requireTenantAdmin(auth.userId, tenantId);
-        if (!isAdmin) {
-          sendJson(res, 403, { error: "Admin role required" }, origin);
-          return;
-        }
-
-        const encrypted = encryptCredentialPayload(credentials);
-        const secretRes = await pool.query<{ id: string }>(
-          `INSERT INTO monitor.provider_secrets (encrypted_payload)
-           VALUES ($1) RETURNING id`,
-          [encrypted]
-        );
-        const secretId = secretRes.rows[0].id;
-
-        const accRes = await pool.query(
-          `INSERT INTO monitor.provider_accounts
-             (tenant_id, provider, label, base_url, vault_secret_id, status)
-           VALUES ($1, $2, $3, $4, $5, 'ok')
-           RETURNING id, tenant_id, provider, label, base_url, status, created_at`,
-          [tenantId, provider, label, baseUrl, secretId]
-        );
-
-        sendJson(res, 201, { account: accRes.rows[0] }, origin);
+        const account = await ownerTransaction(pool, async client => {
+          await assertTenantAdmin(client, auth.userId, tenantId);
+          const encrypted = encryptCredentialPayload(credentials);
+          const secret = await client.query<{ id: string }>(
+            "INSERT INTO monitor.provider_secrets (encrypted_payload) VALUES ($1) RETURNING id", [encrypted]);
+          const result = await client.query(
+            `INSERT INTO monitor.provider_accounts
+               (tenant_id, provider, label, base_url, vault_secret_id, status)
+             VALUES ($1, $2, $3, $4, $5, 'ok')
+             RETURNING id, tenant_id, provider, label, base_url, status, created_at`,
+            [tenantId, provider, label, baseUrl, secret.rows[0].id]);
+          return result.rows[0];
+        });
+        sendJson(res, 201, { account }, origin);
         return;
       }
 
       // test-connection (admin only)
       const testConnMatch =
-        /^\/api\/integrations\/([0-9a-f-]{36})\/test$/i.exec(url.pathname);
+        /^\/api\/integrations\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/test$/i.exec(url.pathname);
       if (method === "POST" && testConnMatch) {
         const accountId = testConnMatch[1];
         const accRes = await pool.query<{
@@ -939,9 +946,10 @@ export async function handleRequest(
         }>(
           `SELECT pa.id, pa.tenant_id, pa.provider, pa.base_url, ps.encrypted_payload
            FROM monitor.provider_accounts pa
+           JOIN monitor.members m ON m.tenant_id = pa.tenant_id AND m.user_id = $2 AND m.role = 'admin'
            LEFT JOIN monitor.provider_secrets ps ON ps.id = pa.vault_secret_id
            WHERE pa.id = $1`,
-          [accountId]
+          [accountId, auth.userId]
         );
         const acc = accRes.rows[0];
         if (!acc) {
@@ -957,40 +965,32 @@ export async function handleRequest(
           return;
         }
 
+        let ok = false;
         try {
           const decrypted = decryptCredentialPayload(acc.encrypted_payload);
           const adapter = createProviderAdapter(acc, decrypted);
           await adapter.testConnection();
-
-          await pool.query(
-            `UPDATE monitor.provider_accounts SET status = 'ok', last_ok_at = now(), last_error = NULL WHERE id = $1`,
-            [acc.id]
-          );
-          await pool.query(
-            `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
-             VALUES ($1, 'test-connection', true, 200, 'Connection OK')`,
-            [acc.id]
-          );
-          sendJson(res, 200, { ok: true }, origin);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "Connection failed";
-          await pool.query(
-            `UPDATE monitor.provider_accounts SET status = 'erro', last_error = $2 WHERE id = $1`,
-            [acc.id, msg.slice(0, 500)]
-          );
-          await pool.query(
-            `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, message)
-             VALUES ($1, 'test-connection', false, $2)`,
-            [acc.id, msg.slice(0, 500)]
-          );
-          sendJson(res, 200, { ok: false, error: msg }, origin);
+          ok = true;
+        } catch {
+          console.error("[provider connection test failed]", requestId);
         }
+        await ownerTransaction(pool, async client => {
+          await assertTenantAdmin(client, auth.userId, acc.tenant_id);
+          const existing = await client.query(
+            "SELECT id FROM monitor.provider_accounts WHERE id = $1 AND tenant_id = $2 FOR SHARE", [acc.id, acc.tenant_id]);
+          if (!existing.rows.length) throw new HttpError(404, "Integração não encontrada.");
+          // A successful credential test is not a successful telemetry collection.
+          await client.query(
+            `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
+             VALUES ($1, 'test-connection', $2, $3, $4)`, [acc.id, ok, ok ? 200 : null, ok ? "Connection OK" : "Falha de conexão com o fabricante."]);
+        });
+        sendJson(res, 200, ok ? { ok: true } : { ok: false, error: "Falha de conexão com o fabricante. Confira credenciais e disponibilidade." }, origin);
         return;
       }
 
       // sync-plants (admin only)
       const syncMatch =
-        /^\/api\/integrations\/([0-9a-f-]{36})\/sync-plants$/i.exec(
+        /^\/api\/integrations\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/sync-plants$/i.exec(
           url.pathname
         );
       if (method === "POST" && syncMatch) {
@@ -1004,9 +1004,10 @@ export async function handleRequest(
         }>(
           `SELECT pa.id, pa.tenant_id, pa.provider, pa.base_url, ps.encrypted_payload
            FROM monitor.provider_accounts pa
+           JOIN monitor.members m ON m.tenant_id = pa.tenant_id AND m.user_id = $2 AND m.role = 'admin'
            LEFT JOIN monitor.provider_secrets ps ON ps.id = pa.vault_secret_id
            WHERE pa.id = $1`,
-          [accountId]
+          [accountId, auth.userId]
         );
         const acc = accRes.rows[0];
         if (!acc) {
@@ -1026,9 +1027,14 @@ export async function handleRequest(
         const adapter = createProviderAdapter(acc, decrypted);
         const plants = await adapter.listPlants();
 
-        let upserted = 0;
+        const upserted = await ownerTransaction(pool, async client => {
+          await assertTenantAdmin(client, auth.userId, acc.tenant_id);
+          const existing = await client.query(
+            "SELECT id FROM monitor.provider_accounts WHERE id = $1 AND tenant_id = $2 FOR SHARE", [acc.id, acc.tenant_id]);
+          if (!existing.rows.length) throw new HttpError(404, "Integração não encontrada.");
+          let count = 0;
         for (const p of plants) {
-          await pool.query(
+          await client.query(
             `INSERT INTO monitor.plants
                (tenant_id, provider_account_id, provider_plant_id, name, kwp, kind, has_battery, city, lat, lng, timezone)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -1050,14 +1056,16 @@ export async function handleRequest(
               p.timezone ?? "America/Sao_Paulo",
             ]
           );
-          upserted += 1;
+          count += 1;
         }
 
-        await pool.query(
+        await client.query(
           `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, http_status, message)
            VALUES ($1, 'sync-plants', true, 200, $2)`,
-          [acc.id, `Synced ${upserted} plants`]
+          [acc.id, `Synced ${count} plants`]
         );
+          return count;
+        });
 
         sendJson(res, 200, { ok: true, syncedCount: upserted }, origin);
         return;
@@ -1089,7 +1097,7 @@ export async function handleRequest(
                  ORDER BY opened_at DESC`
               ),
               client.query(
-                `SELECT max(last_ok_at) AS last_ok_at FROM monitor.provider_accounts`
+                `SELECT max(ts) AS last_ok_at FROM monitor.integration_logs WHERE endpoint = 'collect' AND ok = true`
               ),
             ]);
           return {
@@ -1099,21 +1107,57 @@ export async function handleRequest(
             lastCollectionAt: lastCollection.rows[0]?.last_ok_at ?? null,
           };
         });
-        sendJson(res, 200, data, origin);
+        const providerHealth = await pool.query(
+          `WITH authorized_accounts AS (
+             SELECT a.id, a.provider, a.status
+             FROM monitor.provider_accounts a
+             WHERE EXISTS (SELECT 1 FROM monitor.members m
+               WHERE m.tenant_id=a.tenant_id AND m.user_id=$1 AND m.role IN ('admin','tecnico'))
+           ), latest AS (
+             SELECT a.provider, p.id AS plant_id, lr.ts,
+                    lr.raw->>'_ew_timestamp_source' AS time_source
+             FROM authorized_accounts a
+             JOIN monitor.plants p ON p.provider_account_id=a.id AND p.active
+             LEFT JOIN LATERAL (
+               SELECT ts, raw FROM monitor.readings WHERE plant_id=p.id ORDER BY ts DESC LIMIT 1
+             ) lr ON true
+           ), coverage AS (
+             SELECT provider, count(*)::int AS active_plants,
+                    count(*) FILTER(WHERE ts>=now()-interval '10 minutes' AND ts<=now()+interval '5 minutes' AND time_source='measurement')::int AS recent_measured,
+                    count(*) FILTER(WHERE ts>=now()-interval '10 minutes' AND ts<=now()+interval '5 minutes' AND time_source='received')::int AS recent_received,
+                    count(*) FILTER(WHERE ts>=now()-interval '10 minutes' AND ts<=now()+interval '5 minutes' AND COALESCE(time_source,'unknown') NOT IN ('measurement','received'))::int AS recent_unknown,
+                    count(*) FILTER(WHERE ts IS NULL)::int AS missing,
+                    count(*) FILTER(WHERE ts IS NOT NULL AND (ts<now()-interval '10 minutes' OR ts>now()+interval '5 minutes'))::int AS stale
+             FROM latest GROUP BY provider
+           ), attempts AS (
+             SELECT a.provider, max(x.ts) AS last_attempt_at, max(y.ts) AS last_success_at,
+                    count(*) FILTER(WHERE a.status<>'ok')::int AS accounts_with_errors
+             FROM authorized_accounts a
+             LEFT JOIN LATERAL (SELECT ts FROM monitor.integration_logs WHERE provider_account_id=a.id AND endpoint IN ('collect','collect-start') ORDER BY ts DESC LIMIT 1) x ON true
+             LEFT JOIN LATERAL (SELECT ts FROM monitor.integration_logs WHERE provider_account_id=a.id AND endpoint='collect' AND ok ORDER BY ts DESC LIMIT 1) y ON true
+             GROUP BY a.provider
+           )
+           SELECT attempts.*, COALESCE(c.active_plants,0) AS active_plants,
+                  COALESCE(c.recent_measured,0) AS recent_measured, COALESCE(c.recent_received,0) AS recent_received,
+                  COALESCE(c.recent_unknown,0) AS recent_unknown, COALESCE(c.missing,0) AS missing, COALESCE(c.stale,0) AS stale
+           FROM attempts LEFT JOIN coverage c USING(provider) ORDER BY attempts.provider`,
+          [auth.userId]
+        );
+        sendJson(res, 200, { ...data, providerHealth: providerHealth.rows }, origin);
         return;
       }
 
       // PUT /api/devices/:deviceId/mppt-config — mark MPPT/string inputs connected or disconnected (staff)
       const mpptCfgMatch =
-        /^\/api\/devices\/([0-9a-f-]{36})\/mppt-config$/i.exec(url.pathname);
+        /^\/api\/devices\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/mppt-config$/i.exec(url.pathname);
       if (method === "PUT" && mpptCfgMatch) {
         const deviceId = mpptCfgMatch[1];
         const body = await readJsonBody(req);
-        const mpptIndex = Number(body.mpptIndex);
-        const connected = Boolean(body.connected);
-        const label = body.label ? String(body.label).trim() : null;
+        const mpptIndex = body.mpptIndex;
+        const connected = parseBoolean(body.connected, "connected");
+        const label = body.label === null || body.label === undefined ? null : boundedText(body.label, "label", 120, true);
 
-        if (!Number.isInteger(mpptIndex) || mpptIndex < 1 || mpptIndex > 64) {
+        if (typeof mpptIndex !== "number" || !Number.isInteger(mpptIndex) || mpptIndex < 1 || mpptIndex > 64) {
           sendJson(
             res,
             400,
@@ -1160,11 +1204,12 @@ export async function handleRequest(
         return;
       }
 
-      // GET / PUT /api/alert-params (persisted per tenant in monitor.tenant_alert_params)
+      // GET / PUT /api/alert-params (persisted per tenant).
       if (method === "GET" && url.pathname === "/api/alert-params") {
+        const tenantId = await tenantScope(pool, auth.userId, url.searchParams.get("tenantId"), ["admin", "tecnico"]);
         const params = await withUserRls(auth.userId, async (client) => {
           const r = await client.query<{ params: PartialAlertRuleParams }>(
-            "SELECT params FROM monitor.tenant_alert_params LIMIT 1"
+            "SELECT params FROM monitor.tenant_alert_params WHERE tenant_id = $1", [tenantId]
           );
           return mergeAlertParams(r.rows[0]?.params);
         });
@@ -1174,13 +1219,13 @@ export async function handleRequest(
 
       if (method === "PUT" && url.pathname === "/api/alert-params") {
         const body = await readJsonBody(req);
-        const tenantId = String(body.tenantId ?? "");
-        const incoming = (body.params ?? {}) as PartialAlertRuleParams;
-        if (!tenantId) {
-          sendJson(res, 400, { error: "tenantId é obrigatório." }, origin);
-          return;
-        }
+        const tenantId = parseUuid(body.tenantId, "tenantId");
+        const incoming = parseAlertParams(body.params);
         const merged = mergeAlertParams(incoming);
+        if (merged.stringDiagnostics.warningDeviationPct > merged.stringDiagnostics.criticalDeviationPct) {
+          throw new HttpError(400, "Desvio crítico não pode ser inferior ao de aviso.");
+        }
+        if (!(await requireTenantAdmin(auth.userId, tenantId))) throw new HttpError(403, "Sem autorização para esta empresa.");
         await withUserRls(auth.userId, async (client) => {
           await client.query(
             `INSERT INTO monitor.tenant_alert_params (tenant_id, params, updated_at)
@@ -1195,161 +1240,138 @@ export async function handleRequest(
         return;
       }
 
+      // Tenant-wide generation/notification mode: administration only. Local UI mute is separate.
+      if (url.pathname === "/api/alert-mode" && (method === "GET" || method === "PUT")) {
+        const body = method === "PUT" ? await readJsonBody(req) : null;
+        const tenantId = await tenantScope(pool, auth.userId, body ? body.tenantId : url.searchParams.get("tenantId"), ["admin"]);
+        const flags = body ? parseAlertMode(body) : null;
+        const mode = await ownerTransaction(pool, async client => {
+          await assertTenantAdmin(client, auth.userId, tenantId);
+          const result = await client.query<{ generation_enabled: boolean; notifications_enabled: boolean; supported: boolean }>(
+            `SELECT COALESCE((to_jsonb(t)->>'alert_generation_enabled')::boolean, true) AS generation_enabled,
+                    COALESCE((to_jsonb(t)->>'alert_notifications_enabled')::boolean, true) AS notifications_enabled,
+                    (to_jsonb(t) ? 'alert_generation_enabled') AND (to_jsonb(t) ? 'alert_notifications_enabled') AS supported
+               FROM monitor.tenants t WHERE id = $1 FOR UPDATE`, [tenantId]);
+          const current = result.rows[0];
+          if (!current || !current.supported) {
+            throw new HttpError(409, "Atualização do banco necessária para o modo de alertas.");
+          }
+          if (flags) {
+            if (flags.generationEnabled !== current.generation_enabled || flags.notificationsEnabled !== current.notifications_enabled) {
+              await client.query(
+                "UPDATE monitor.tenants SET alert_generation_enabled = $2, alert_notifications_enabled = $3 WHERE id = $1",
+                [tenantId, flags.generationEnabled, flags.notificationsEnabled]);
+              await client.query(
+                `INSERT INTO monitor.alert_mode_audit (tenant_id, actor_user_id, previous_generation_enabled, previous_notifications_enabled, generation_enabled, notifications_enabled)
+                 VALUES ($1,$2,$3,$4,$5,$6)`,
+                [tenantId, auth.userId, current.generation_enabled, current.notifications_enabled, flags.generationEnabled, flags.notificationsEnabled]);
+            }
+            return flags;
+          }
+          return { generationEnabled: current.generation_enabled, notificationsEnabled: current.notifications_enabled };
+        });
+        sendJson(res, 200, { tenantId, ...mode }, origin);
+        return;
+      }
+
       // PATCH /api/customers/:userId — edit customer profile, system config & linked plants (admin only)
-      const custMatch = /^\/api\/customers\/([0-9a-f-]{36})$/i.exec(
+      const custMatch = /^\/api\/customers\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
         url.pathname
       );
       if (method === "PATCH" && custMatch) {
-        const targetUserId = custMatch[1];
+        const targetUserId = parseUuid(custMatch[1], "customerId");
         const body = await readJsonBody(req);
-        const tenantId = String(body.tenantId ?? "");
-        const name = body.name !== undefined ? String(body.name).trim() : null;
-        const email =
-          body.email !== undefined
-            ? String(body.email).trim().toLowerCase()
-            : null;
+        const tenantId = parseUuid(body.tenantId, "tenantId");
+        const name = body.name === undefined ? null : boundedText(body.name, "Nome", 120);
+        const email = body.email === undefined ? null : parseEmail(body.email);
         const phoneProvided = body.phone !== undefined;
-        const phone = phoneProvided
-          ? String(body.phone ?? "").trim() || null
-          : null;
+        const phone = body.phone == null ? null : boundedText(body.phone, "Telefone", 64, true) || null;
         const tariffProvided = body.tariffBrl !== undefined;
-        const rawTariff =
-          tariffProvided && body.tariffBrl !== null && body.tariffBrl !== ""
-            ? Number(String(body.tariffBrl).replace(",", "."))
-            : null;
-        const tariffBrl =
-          rawTariff !== null && Number.isFinite(rawTariff) && rawTariff > 0
-            ? rawTariff
-            : null;
+        const tariffBrl = parseTariff(body.tariffBrl);
         const notesProvided = body.notes !== undefined;
-        const notes = notesProvided
-          ? String(body.notes ?? "").trim() || null
-          : null;
-        const plantIds = Array.isArray(body.plantIds)
-          ? body.plantIds.map(String).filter(Boolean)
-          : null;
+        const notes = body.notes == null ? null : boundedText(body.notes, "Observações", 4000, true) || null;
+        const plantIds = body.plantIds === undefined ? null : parseUuidList(body.plantIds, "plantIds");
+        const plantConfig = parsePlantConfig(body.plantConfig);
+        await ownerTransaction(pool, async client => {
+          // Validate every resource before performing any privileged write.
+          await assertTenantAdmin(client, auth.userId, tenantId);
+          await assertTenantCustomer(client, tenantId, targetUserId);
+          if (plantIds) await assertTenantPlants(client, tenantId, plantIds);
 
-        if (!tenantId || !(await requireTenantAdmin(auth.userId, tenantId))) {
-          sendJson(res, 403, { error: "Admin role required" }, origin);
-          return;
-        }
-
-        if (email !== null && email !== "") {
-          try {
-            await pool.query(
-              'UPDATE neon_auth."user" SET email = $2, "updatedAt" = now() WHERE id = $1',
-              [targetUserId, email]
-            );
-          } catch (emailErr) {
-            const pgCode =
-              typeof emailErr === "object" && emailErr !== null
-                ? (emailErr as { code?: string }).code
-                : undefined;
-            if (pgCode === "23505") {
-              sendJson(
-                res,
-                409,
-                { error: "Já existe outro usuário cadastrado com esse e-mail." },
-                origin
+          if (name !== null || email !== null) {
+            const user = (await client.query<{ name: string | null; email: string }>(
+              'SELECT name, email FROM neon_auth."user" WHERE id = $1 FOR UPDATE',
+              [targetUserId])).rows[0];
+            if (!user) throw new HttpError(404, "Cliente não encontrado.");
+            const nameChanged = name !== null && name !== user.name;
+            const emailChanged = email !== null && email !== user.email;
+            if (nameChanged || emailChanged) {
+              // Auth profile is global. A tenant cannot alter a shared user's identity.
+              const other = await client.query(
+                "SELECT 1 FROM monitor.members WHERE user_id = $1 AND tenant_id <> $2 LIMIT 1",
+                [targetUserId, tenantId]);
+              if (other.rows.length) throw new HttpError(409, "A identidade deste cliente é compartilhada com outra empresa. Solicite a atualização pelo próprio usuário.");
+              await client.query(
+                `UPDATE neon_auth."user"
+                 SET email = COALESCE($2::text, email), name = COALESCE($3::text, name),
+                     "emailVerified" = CASE WHEN $2::text IS NOT NULL AND email <> $2 THEN false ELSE "emailVerified" END,
+                     "updatedAt" = now()
+                 WHERE id = $1`,
+                [targetUserId, email, name]
               );
-              return;
             }
-            throw emailErr;
           }
-        }
-
-        if (name) {
-          await pool.query(
-            'UPDATE neon_auth."user" SET name = $2, "updatedAt" = now() WHERE id = $1',
-            [targetUserId, name]
-          );
-        }
-
-        if (phoneProvided || tariffProvided || notesProvided) {
-          await pool.query(
-            `UPDATE monitor.members
-             SET
-               phone = CASE WHEN $3::boolean THEN $4::text ELSE phone END,
-               tariff_brl = CASE WHEN $5::boolean THEN $6::numeric ELSE tariff_brl END,
-               notes = CASE WHEN $7::boolean THEN $8::text ELSE notes END
-             WHERE tenant_id = $1 AND user_id = $2`,
-            [
-              tenantId,
-              targetUserId,
-              phoneProvided,
-              phone,
-              tariffProvided,
-              tariffBrl,
-              notesProvided,
-              notes,
-            ]
-          );
-        }
-
-        let targetPlantIds = plantIds;
-        if (plantIds !== null) {
-          await pool.query(
-            `DELETE FROM monitor.plant_customers pc
-             USING monitor.plants p
-             WHERE pc.plant_id = p.id AND p.tenant_id = $1 AND pc.user_id = $2`,
-            [tenantId, targetUserId]
-          );
-          for (const pid of plantIds) {
-            await pool.query(
-              `INSERT INTO monitor.plant_customers (plant_id, user_id)
-               VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-              [pid, targetUserId]
+          if (phoneProvided || tariffProvided || notesProvided) {
+            await client.query(
+              `UPDATE monitor.members SET
+                  phone = CASE WHEN $3::boolean THEN $4::text ELSE phone END,
+                  tariff_brl = CASE WHEN $5::boolean THEN $6::numeric ELSE tariff_brl END,
+                  notes = CASE WHEN $7::boolean THEN $8::text ELSE notes END
+               WHERE tenant_id = $1 AND user_id = $2 AND role = 'cliente'`,
+              [tenantId, targetUserId, phoneProvided, phone, tariffProvided, tariffBrl, notesProvided, notes]
             );
           }
-        } else if (body.plantConfig) {
-          const linkedRes = await pool.query<{ plant_id: string }>(
-            `SELECT pc.plant_id
-             FROM monitor.plant_customers pc
-             JOIN monitor.plants p ON p.id = pc.plant_id
-             WHERE p.tenant_id = $1 AND pc.user_id = $2`,
-            [tenantId, targetUserId]
-          );
-          targetPlantIds = linkedRes.rows.map((r) => r.plant_id);
-        }
 
-        if (targetPlantIds && targetPlantIds.length > 0 && body.plantConfig) {
-          await applyPlantConfigForCustomer(
-            tenantId,
-            targetPlantIds,
-            body.plantConfig
-          );
-        }
-
+          let targetPlantIds = plantIds;
+          if (plantIds !== null) {
+            await client.query(
+              `DELETE FROM monitor.plant_customers pc USING monitor.plants p
+               WHERE pc.plant_id = p.id AND p.tenant_id = $1 AND pc.user_id = $2`,
+              [tenantId, targetUserId]
+            );
+            if (plantIds.length) await client.query(
+              `INSERT INTO monitor.plant_customers (plant_id, user_id)
+               SELECT id, $2 FROM monitor.plants WHERE tenant_id = $1 AND id = ANY($3::uuid[])
+               ON CONFLICT DO NOTHING`, [tenantId, targetUserId, plantIds]);
+          } else if (plantConfig) {
+            const linked = await client.query<{ plant_id: string }>(
+              `SELECT pc.plant_id FROM monitor.plant_customers pc JOIN monitor.plants p ON p.id = pc.plant_id
+               WHERE p.tenant_id = $1 AND pc.user_id = $2`, [tenantId, targetUserId]);
+            targetPlantIds = linked.rows.map(r => r.plant_id);
+          }
+          if (targetPlantIds && plantConfig) {
+            await assertTenantPlants(client, tenantId, targetPlantIds);
+            await applyPlantConfigForCustomer(client, tenantId, targetPlantIds, plantConfig);
+          }
+        });
         sendJson(res, 200, { ok: true }, origin);
         return;
       }
 
-      // DELETE /api/customers/:userId — unlink all tenant plants & remove customer membership (admin only)
+      // DELETE /api/customers/:userId — atomically remove only this tenant's customer links & membership
       if (method === "DELETE" && custMatch) {
-        const targetUserId = custMatch[1];
-        const body = await readJsonBody(req).catch(
-          () => ({}) as Record<string, unknown>
-        );
-        const tenantId =
-          url.searchParams.get("tenantId") ?? String(body.tenantId ?? "");
-
-        if (!tenantId || !(await requireTenantAdmin(auth.userId, tenantId))) {
-          sendJson(res, 403, { error: "Admin role required" }, origin);
-          return;
-        }
-
-        await pool.query(
-          `DELETE FROM monitor.plant_customers pc
-           USING monitor.plants p
-           WHERE pc.plant_id = p.id AND p.tenant_id = $1 AND pc.user_id = $2`,
-          [tenantId, targetUserId]
-        );
-        await pool.query(
-          `DELETE FROM monitor.members
-           WHERE tenant_id = $1 AND user_id = $2 AND role = 'cliente'`,
-          [tenantId, targetUserId]
-        );
-
+        const targetUserId = parseUuid(custMatch[1], "customerId");
+        const body = await readJsonBody(req);
+        const tenantId = parseUuid(url.searchParams.get("tenantId") ?? body.tenantId, "tenantId");
+        await ownerTransaction(pool, async client => {
+          await assertTenantAdmin(client, auth.userId, tenantId);
+          await assertTenantCustomer(client, tenantId, targetUserId);
+          await client.query(
+            `DELETE FROM monitor.plant_customers pc USING monitor.plants p
+             WHERE pc.plant_id = p.id AND p.tenant_id = $1 AND pc.user_id = $2`, [tenantId, targetUserId]);
+          await client.query("DELETE FROM monitor.members WHERE tenant_id = $1 AND user_id = $2 AND role = 'cliente'",
+            [tenantId, targetUserId]);
+        });
         sendJson(res, 200, { ok: true }, origin);
         return;
       }
@@ -1440,134 +1462,87 @@ export async function handleRequest(
         return;
       }
 
-      // POST /api/collect-now (staff only)
-      // Body: { force?: boolean } — manual click uses force=true; auto-poll uses force=false (respects cadence)
+      // POST /api/collect-now (staff only, scoped to an authorized tenant).
       if (method === "POST" && url.pathname === "/api/collect-now") {
-        const staffCheck = await pool.query<{ ok: boolean }>(
-          `SELECT EXISTS (
-             SELECT 1 FROM monitor.members
-             WHERE user_id = $1 AND role IN ('admin', 'tecnico')
-           ) AS ok`,
-          [auth.userId]
-        );
-        if (!staffCheck.rows[0]?.ok) {
-          sendJson(res, 403, { error: "Staff role required" }, origin);
-          return;
+        const body = await readJsonBody(req);
+        const tenantId = await tenantScope(pool, auth.userId, body.tenantId, ["admin", "tecnico"]);
+        // Default respects provider cooldown; legacy explicit force is accepted only for admins.
+        const force = body.force === undefined ? false : parseBoolean(body.force, "force");
+        if (force && !(await requireTenantAdmin(auth.userId, tenantId))) {
+          throw new HttpError(403, "Somente administradores podem solicitar coleta forçada.");
         }
-        const body = await readJsonBody(req).catch(
-          () => ({}) as Record<string, unknown>
-        );
-        const force = body.force !== undefined ? Boolean(body.force) : true;
-        const summary = await runCollectorWithLock({ db: pool, force });
-        sendJson(res, 200, summary, origin);
+        const scopedOptions = { db: pool, force, tenantId };
+        const summary = await runCollectorWithLock(scopedOptions);
+        // Avoid returning raw provider errors and internal account IDs from a staff-triggered run.
+        sendJson(res, summary.accountsFailed > 0 ? 503 : 200, {
+          durationMs: summary.durationMs, accountsProcessed: summary.accountsProcessed,
+          accountsSkippedByCadence: summary.accountsSkippedByCadence, accountsFailed: summary.accountsFailed,
+          readingsUpserted: summary.readingsUpserted, inverterReadingsUpserted: summary.inverterReadingsUpserted,
+          dailyUpserted: summary.dailyUpserted, alertsOpened: summary.alertsOpened, alertsResolved: summary.alertsResolved,
+          skippedBecauseRunning: summary.skippedBecauseRunning,
+          ...(summary.accountsFailed > 0 ? { error: "Coleta parcialmente indisponível. Confira o estado das integrações." } : {}),
+          errors: summary.errors.map(() => ({ message: "Falha de comunicação. Confira o estado da integração." })),
+        }, origin);
         return;
       }
 
-      // POST /api/customers — create customer access + optionally link plants (admin only)
+      // POST /api/customers — preflight all tenant resources before remote identity creation
       if (method === "POST" && url.pathname === "/api/customers") {
         const body = await readJsonBody(req);
-        const tenantId = String(body.tenantId ?? "");
-        const name = String(body.name ?? "").trim();
-        const custEmail = String(body.email ?? "").trim().toLowerCase();
-        const custPassword = String(body.password ?? "");
-        const plantIds = Array.isArray(body.plantIds)
-          ? body.plantIds.map(String).filter(Boolean)
-          : [];
+        const tenantId = parseUuid(body.tenantId, "tenantId");
+        const name = boundedText(body.name, "Nome", 120);
+        const custEmail = parseEmail(body.email);
+        const custPassword = parsePassword(body.password);
+        const plantIds = body.plantIds === undefined ? [] : parseUuidList(body.plantIds, "plantIds");
+        const plantConfig = parsePlantConfig(body.plantConfig);
+        const phone = body.phone == null ? null : boundedText(body.phone, "Telefone", 64, true) || null;
+        const tariffBrl = parseTariff(body.tariffBrl);
+        const notes = body.notes == null ? null : boundedText(body.notes, "Observações", 4000, true) || null;
 
-        if (!tenantId || !name || !custEmail || custPassword.length < 8) {
-          sendJson(
-            res,
-            400,
-            { error: "tenantId, name, email e senha (mínimo 8 caracteres) são obrigatórios." },
-            origin
-          );
-          return;
-        }
-
-        if (!(await requireTenantAdmin(auth.userId, tenantId))) {
-          sendJson(res, 403, { error: "Admin role required" }, origin);
-          return;
-        }
+        await ownerTransaction(pool, async client => {
+          await assertTenantAdmin(client, auth.userId, tenantId);
+          await assertTenantPlants(client, tenantId, plantIds);
+          // Existing identities require their own verified enrollment, never implicit cross-tenant linking.
+          const duplicate = await client.query('SELECT 1 FROM neon_auth."user" WHERE lower(email) = $1 LIMIT 1', [custEmail]);
+          if (duplicate.rows.length) throw new HttpError(409, "Já existe uma conta com este e-mail.");
+        });
 
         const signUpRes = await fetch(`${authBaseUrl}/sign-up/email`, {
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            origin: origin ?? `http://127.0.0.1:${PORT}`,
-          },
-          body: JSON.stringify({
-            email: custEmail,
-            password: custPassword,
-            name,
-          }),
+          headers: { "content-type": "application/json", origin: origin ?? process.env.APP_ORIGIN ?? "https://ewmonitor-nu.vercel.app" },
+          body: JSON.stringify({ email: custEmail, password: custPassword, name }),
+          signal: AbortSignal.timeout(15000),
         });
         const signUpJson = (await signUpRes.json().catch(() => ({}))) as {
           user?: { id: string; email: string };
-          message?: string;
         };
-
         if (!signUpRes.ok || !signUpJson.user?.id) {
-          sendJson(
-            res,
-            400,
-            { error: signUpJson.message ?? "Não foi possível criar o cliente no Neon Auth." },
-            origin
-          );
-          return;
+          throw new HttpError(400, "Não foi possível criar a conta do cliente.");
         }
-
-        const newUserId = signUpJson.user.id;
-        const phone =
-          body.phone !== undefined
-            ? String(body.phone ?? "").trim() || null
-            : null;
-        const rawTariff =
-          body.tariffBrl !== undefined &&
-          body.tariffBrl !== null &&
-          body.tariffBrl !== ""
-            ? Number(String(body.tariffBrl).replace(",", "."))
-            : null;
-        const tariffBrl =
-          rawTariff !== null && Number.isFinite(rawTariff) && rawTariff > 0
-            ? rawTariff
-            : null;
-        const notes =
-          body.notes !== undefined
-            ? String(body.notes ?? "").trim() || null
-            : null;
-
-        await pool.query(
-          `INSERT INTO monitor.members (tenant_id, user_id, role, phone, tariff_brl, notes)
-           VALUES ($1, $2, 'cliente', $3, $4, $5)
-           ON CONFLICT (tenant_id, user_id) DO UPDATE SET
-             phone = COALESCE(EXCLUDED.phone, monitor.members.phone),
-             tariff_brl = COALESCE(EXCLUDED.tariff_brl, monitor.members.tariff_brl),
-             notes = COALESCE(EXCLUDED.notes, monitor.members.notes)`,
-          [tenantId, newUserId, phone, tariffBrl, notes]
-        );
-
-        for (const pid of plantIds) {
-          await pool.query(
-            `INSERT INTO monitor.plant_customers (plant_id, user_id)
-             VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-            [pid, newUserId]
-          );
+        const newUserId = parseUuid(signUpJson.user.id, "customerId");
+        try {
+          await ownerTransaction(pool, async client => {
+            await assertTenantAdmin(client, auth.userId, tenantId);
+            await assertTenantPlants(client, tenantId, plantIds);
+            // The remote auth API must not have returned a pre-existing shared identity.
+            const existing = await client.query("SELECT 1 FROM monitor.members WHERE user_id = $1 LIMIT 1", [newUserId]);
+            if (existing.rows.length) throw new HttpError(409, "A conta retornada já está associada a uma empresa.");
+            await client.query(
+              `INSERT INTO monitor.members (tenant_id, user_id, role, phone, tariff_brl, notes)
+               VALUES ($1, $2, 'cliente', $3, $4, $5)`, [tenantId, newUserId, phone, tariffBrl, notes]);
+            if (plantIds.length) await client.query(
+              `INSERT INTO monitor.plant_customers (plant_id, user_id)
+               SELECT id, $2 FROM monitor.plants WHERE tenant_id = $1 AND id = ANY($3::uuid[])
+               ON CONFLICT DO NOTHING`, [tenantId, newUserId, plantIds]);
+            await applyPlantConfigForCustomer(client, tenantId, plantIds, plantConfig);
+          });
+        } catch {
+          // Remote identity creation is outside our DB transaction. Never delete a potentially
+          // existing identity during recovery, and never claim the enrollment succeeded.
+          console.error("[customer enrollment incomplete]", requestId);
+          throw new HttpError(409, "Cadastro não concluído: a identidade pode ter sido criada, mas nenhum vínculo foi confirmado. Contate o suporte antes de tentar novamente.");
         }
-
-        if (plantIds.length > 0 && body.plantConfig) {
-          await applyPlantConfigForCustomer(
-            tenantId,
-            plantIds,
-            body.plantConfig
-          );
-        }
-
-        sendJson(
-          res,
-          201,
-          { customer: { userId: newUserId, email: custEmail, name } },
-          origin
-        );
+        sendJson(res, 201, { customer: { userId: newUserId, email: custEmail, name } }, origin);
         return;
       }
 
@@ -1579,7 +1554,9 @@ export async function handleRequest(
            WHERE user_id = $1 AND role IN ('admin', 'tecnico')`,
           [auth.userId]
         );
-        const tenantIds = staffRes.rows.map((r) => r.tenant_id);
+        const requested = url.searchParams.get("tenantId");
+        const filterTenant = requested === null ? null : parseUuid(requested, "tenantId");
+        const tenantIds = staffRes.rows.map((r) => r.tenant_id).filter(id => filterTenant === null || id === filterTenant);
         if (tenantIds.length === 0) {
           sendJson(res, 403, { error: "Staff role required" }, origin);
           return;
@@ -1591,7 +1568,7 @@ export async function handleRequest(
                   COALESCE(
                     json_agg(
                       json_build_object(
-                        'plant_id', pc.plant_id,
+                        'plant_id', p.id,
                         'plant_name', p.name,
                         'city', p.city,
                         'kwp', p.kwp,
@@ -1602,7 +1579,7 @@ export async function handleRequest(
                         'has_meter', p.has_meter
                       )
                       ORDER BY p.name ASC
-                    ) FILTER (WHERE pc.plant_id IS NOT NULL),
+                    ) FILTER (WHERE p.id IS NOT NULL),
                     '[]'
                   ) AS plants
            FROM monitor.members m
@@ -1620,24 +1597,17 @@ export async function handleRequest(
 
       if (method === "POST" && url.pathname === "/api/customers/link") {
         const body = await readJsonBody(req);
-        const plantId = String(body.plantId ?? "");
-        const customerUserId = String(body.userId ?? "");
-        if (!plantId || !customerUserId) {
-          sendJson(
-            res,
-            400,
-            { error: "plantId and userId are required" },
-            origin
-          );
-          return;
-        }
-
-        await withUserRls(auth.userId, async (client) => {
-          await client.query(
-            `INSERT INTO monitor.plant_customers (plant_id, user_id)
-             VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-            [plantId, customerUserId]
-          );
+        const plantId = parseUuid(body.plantId, "plantId");
+        const customerUserId = parseUuid(body.userId, "userId");
+        await ownerTransaction(pool, async client => {
+          const plant = (await client.query<{ tenant_id: string }>(
+            `SELECT p.tenant_id FROM monitor.plants p JOIN monitor.members m
+             ON m.tenant_id = p.tenant_id AND m.user_id = $2 AND m.role = 'admin'
+             WHERE p.id = $1 FOR SHARE OF p, m`, [plantId, auth.userId])).rows[0];
+          if (!plant) throw new HttpError(404, "Usina não encontrada nesta empresa.");
+          await assertTenantCustomer(client, plant.tenant_id, customerUserId);
+          await client.query("INSERT INTO monitor.plant_customers (plant_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            [plantId, customerUserId]);
         });
         sendJson(res, 200, { ok: true }, origin);
         return;
@@ -1645,15 +1615,23 @@ export async function handleRequest(
 
       sendJson(res, 404, { error: "Not found" }, origin);
     } catch (err) {
-      sendJson(
-        res,
-        500,
-        {
-          error: "Internal server error",
-          detail: err instanceof Error ? err.message : String(err),
-        },
-        origin
-      );
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, { error: err.message, requestId }, origin);
+        return;
+      }
+      // Internal details (SQL, providers, secrets, account IDs) must not be returned.
+      const code = typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code ?? "") : "";
+      if (code === "23505") {
+        sendJson(res, 409, { error: "Já existe um registro com estes dados.", requestId }, origin);
+      } else if (code === "23503" || code === "23514" || code === "22P02") {
+        sendJson(res, 400, { error: "Dados inválidos ou vínculo inexistente.", requestId }, origin);
+      } else if (code === "42501") {
+        sendJson(res, 403, { error: "Permissão insuficiente.", requestId }, origin);
+      } else {
+        console.error("[http]", requestId, err instanceof Error ? err.name : "unknown", code);
+        sendJson(res, 500, { error: "Erro interno. Tente novamente.", requestId }, origin);
+      }
     }
 }
 

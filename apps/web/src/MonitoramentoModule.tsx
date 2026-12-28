@@ -2023,6 +2023,27 @@ export function MonitoramentoModule() {
         )}
 
         {tab === "saude" && !health && <p role="status" className="rounded-xl border border-white/10 p-4 text-slate-300">{healthReady ? "Estado da coleta indisponível. Tente atualizar o painel." : "Carregando saúde das integrações…"}</p>}
+        {tab === "saude" && !!health?.providerHealth?.length && (
+          <section aria-label="Cobertura por fabricante" className="rounded-2xl border border-white/10 bg-slate-900 p-4">
+            <h2 className="font-semibold">Cobertura das integrações</h2>
+            <p className="text-xs text-slate-400 mt-1">Registros dos últimos 10 minutos; recebimento não comprova medição recente.</p>
+            <div className="grid gap-3 mt-3 sm:grid-cols-2 xl:grid-cols-4">
+              {health.providerHealth.map(p => <article key={p.provider} className="rounded-xl p-3 bg-slate-950 border border-white/10">
+                <h3 className="capitalize font-semibold">{p.provider}</h3>
+                <dl className="text-xs space-y-1 mt-2 text-slate-300">
+                  <div>Usinas ativas: <strong>{p.active_plants}</strong></div>
+                  <div>Medição recente: <strong className="text-emerald-300">{p.recent_measured}</strong></div>
+                  <div>Recepção recente: <strong>{p.recent_received}</strong></div>
+                  <div>Horário desconhecido: <strong>{p.recent_unknown}</strong></div>
+                  <div>Atrasados / sem registro: <strong>{p.stale} / {p.missing}</strong></div>
+                  <div>Contas com erro: <strong>{p.accounts_with_errors}</strong></div>
+                  <div>Última tentativa: {formatRelativeTime(p.last_attempt_at)}</div>
+                  <div>Último sucesso: {formatRelativeTime(p.last_success_at)}</div>
+                </dl>
+              </article>)}
+            </div>
+          </section>
+        )}
         {tab === "saude" && health && (
           <section className="grid md:grid-cols-3 gap-4">
             <div className="rounded-2xl border border-white/[0.07] bg-[#0F172A] p-5">

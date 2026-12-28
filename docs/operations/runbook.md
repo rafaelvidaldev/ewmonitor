@@ -34,3 +34,23 @@ Siga [operação 24/7](../collector-reliability.md). Host com Docker reiniciáve
 3. Se deploy falhar, verificar log autorizado da Vercel; mantenha versão anterior, corrija sem expor tokens. Não afirmar publicação só porque houve push.
 4. Em regressão, desativar feature flag ou reverter commit de código (sem force); não reverter SQL destrutivamente. Recuperar banco apenas com backup, autorização e impacto avaliado.
 5. Validar saúde, indicadores da coleta e estados no cliente. Mobile depende de build EAS/loja e revisão própria.
+
+
+## Implantar o coletor permanente (host autorizado)
+
+Pré-requisitos: Linux ou host Docker permanente, Docker Compose v2, conexão HTTPS aos fabricantes e ao Neon, acesso administrativo autorizado. Não copiar credenciais para Git, imagem Docker ou CI de testes. Use uma conta de execução dedicada e `.env.local` com permissão 0600, variáveis do coletor existentes e dados autorizados. Não use o computador de desenvolvimento ou sessão de navegador como relógio de produção.
+
+```sh
+git pull --ff-only origin main
+export EWMONITOR_BUILD_SHA="$(git rev-parse HEAD)"
+docker compose -f compose.collector.yml config --quiet
+docker compose -f compose.collector.yml up -d --build
+docker compose -f compose.collector.yml ps
+docker compose -f compose.collector.yml logs --since=15m --tail=200 collector
+```
+
+Container sem root, filesystem somente leitura, heartbeat atômico em tmpfs e rotação de log. O healthcheck mede liveness do processo; saúde dos fabricantes exige o relatório de cobertura. A política Docker reinicia o processo após saída/crash (status unhealthy por si só não reinicia processos; configure watchdog operacional do host). Não iniciar múltiplos serviços sem necessidade: a lease compartilhada impede competição, e cada conta tem fila separada no daemon. Cron GitHub é contingência, não garantia de cadência. Não alterar quota de fabricante nem usar coleta forçada para animar o app.
+
+O workflow manual de migrações de segurança executa exclusivamente 0010–0012, após autorização explícita do operador (checkbox e SHA exato da main com CI aprovada), com preflight agregado e verificação transacional. Push não aplica estas migrações à produção. Vínculos inconsistentes são preservados, mas não autorizam acesso; duplicatas regionais ficam no histórico marcadas resolvidas. Se a migração falhar, parar e revisar log sem publicar uma versão incompatível. Não rodar toda a pasta de migrações automaticamente no banco do coletor.
+
+O workflow de publicação só confirma Vercel success quando /health retorna o SHA esperado e a página de produção responde. Falha de publicação exige log autorizado; não significa falha do teste local.

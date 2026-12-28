@@ -37,3 +37,33 @@ describe("collector lease", () => {
   expect(query.mock.calls.at(-1)?.[0]).toContain("DELETE FROM monitor.collector_leases");
  });
 });
+
+it("does not share summary across tenant authorization scopes", async()=>{
+  const {db}=poolMock();
+  let finish!: (value:CollectSummary)=>void;
+  vi.mocked(runCollector).mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+  const one=runCollectorWithLock({db,force:false,tenantId:"tenant-a"});
+  await expect(runCollectorWithLock({db,force:false,tenantId:"tenant-b"})).resolves.toMatchObject({skippedBecauseRunning:true,accountTimings:[]});
+  expect(runCollector).toHaveBeenCalledWith(expect.objectContaining({tenantId:"tenant-a"}));
+  finish(summary); await expect(one).resolves.toEqual(summary);
+});
+
+it("aborts work on lost heartbeat; does not report success", async()=>{
+  vi.useFakeTimers();
+  const {db}=poolMock(true,false);
+  vi.mocked(runCollector).mockImplementation(({signal})=>new Promise(resolve=>signal?.addEventListener("abort",()=>resolve(summary),{once:true})));
+  const task=runCollectorWithLock({db,force:false});
+  const rejected=expect(task).rejects.toThrow("lease lost");
+  await vi.advanceTimersByTimeAsync(60_000);
+  await rejected;
+});
+
+it("fences writes in a transaction, and refuses a replacement owner", async()=>{
+  const {createFencedPool}=await import("../collect-lock.js");
+  const query=vi.fn(async(sql:string)=>({rows:sql.includes("FOR SHARE")?[]:[]}));
+  const release=vi.fn(); const db={connect:async()=>({query,release})} as unknown as Pool;
+  const fenced=createFencedPool(db,"owner",new AbortController().signal);
+  await expect(fenced.query("INSERT INTO x VALUES (1)")).rejects.toThrow("expired");
+  expect(query.mock.calls.map(([sql])=>sql)).toEqual(["BEGIN","SET LOCAL statement_timeout = '25s'",expect.stringContaining("FOR SHARE"),"ROLLBACK"]);
+  expect(release).toHaveBeenCalledOnce();
+});

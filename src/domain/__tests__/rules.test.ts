@@ -179,6 +179,7 @@ describe("evaluateAlerts — grid_outage (sem energia da rede)", () => {
           workMode: "normal",
           batterySoc: 74,
         }),
+        makeReading({ts: new Date("2026-12-09T13:53:00-03:00"), gridStatus: "on", workMode: "normal", batterySoc: 74}),
       ],
     });
 
@@ -208,6 +209,7 @@ describe("evaluateAlerts — low_battery_backup (bateria baixa no backup)", () =
           workMode: "backup",
           batterySoc: 18,
         }),
+        makeReading({ts: new Date("2026-12-09T13:53:00-03:00"), gridStatus: "off", workMode: "backup", batterySoc: 19}),
       ],
     });
 
@@ -292,6 +294,7 @@ describe("evaluateAlerts — low_battery_backup (bateria baixa no backup)", () =
           workMode: "normal",
           batterySoc: 16,
         }),
+        makeReading({ts: new Date("2026-12-09T13:53:00-03:00"), gridStatus: "on", workMode: "normal", batterySoc: 16}),
       ],
     });
     expect(
@@ -409,6 +412,7 @@ describe("evaluateAlerts — inverter_fault (falha do inversor)", () => {
           ts: new Date("2026-12-09T13:58:00-03:00"),
           workMode: "fault",
         }),
+        makeReading({ts: new Date("2026-12-09T13:53:00-03:00"), workMode: "fault"}),
       ],
     });
     expect(opened.toOpen).toHaveLength(1);
@@ -423,7 +427,7 @@ describe("evaluateAlerts — inverter_fault (falha do inversor)", () => {
         type: "inverter_fault",
         severity: "alta",
         status: "aberto",
-        openedAt: new Date("2026-12-09T13:58:00-03:00"),
+        openedAt: new Date("2026-12-09T13:50:00-03:00"),
       },
     ];
 
@@ -449,6 +453,7 @@ describe("evaluateAlerts — inverter_fault (falha do inversor)", () => {
           ts: new Date("2026-12-09T13:59:00-03:00"),
           workMode: "normal",
         }),
+        makeReading({ts: new Date("2026-12-09T13:54:00-03:00"), workMode: "normal"}),
       ],
     });
     expect(resolved.toResolve).toHaveLength(1);
@@ -554,6 +559,7 @@ describe("evaluateAlerts — zero_generation (geração zero de dia)", () => {
       openAlerts,
       recentReadings: [
         makeReading({ ts: new Date("2026-12-09T12:14:00-03:00"), pvW: 450 }),
+        makeReading({ ts: new Date("2026-12-09T12:09:00-03:00"), pvW: 450 }),
       ],
     });
     expect(resolved.toResolve).toHaveLength(1);

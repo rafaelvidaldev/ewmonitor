@@ -12,6 +12,9 @@ WITH latest AS (
   SELECT provider,
     count(*) FILTER (WHERE has_plant)::int AS active_plants,
     count(*) FILTER (WHERE has_plant AND ts >= now() - interval '10 minutes' AND ts <= now() + interval '5 minutes')::int AS fresh_plants,
+    count(*) FILTER (WHERE has_plant AND timestamp_source = 'measurement' AND ts >= now() - interval '10 minutes' AND ts <= now() + interval '5 minutes')::int AS fresh_measured_plants,
+    count(*) FILTER (WHERE has_plant AND timestamp_source = 'received' AND ts >= now() - interval '10 minutes' AND ts <= now() + interval '5 minutes')::int AS fresh_received_only_plants,
+    count(*) FILTER (WHERE has_plant AND COALESCE(timestamp_source,'unknown') NOT IN ('measurement','received') AND ts >= now() - interval '10 minutes' AND ts <= now() + interval '5 minutes')::int AS fresh_unverified_plants,
     count(*) FILTER (WHERE has_plant AND ts IS NULL)::int AS plants_without_readings,
     count(*) FILTER (WHERE has_plant AND (ts < now() - interval '10 minutes' OR ts > now() + interval '5 minutes'))::int AS stale_plants,
     max(ts) FILTER (WHERE ts <= now() + interval '5 minutes') AS latest_record_at,
@@ -19,14 +22,17 @@ WITH latest AS (
   FROM latest GROUP BY provider
 ), account_health AS (
   SELECT a.provider,
-    max(a.last_ok_at) AS last_successful_collection_at,
+    max(success.ts) AS last_successful_collection_at,
     max(l.ts) AS last_collection_attempt_at,
     count(*) FILTER (WHERE a.status <> 'ok')::int AS accounts_with_errors
   FROM monitor.provider_accounts a
   LEFT JOIN LATERAL (
-    SELECT ts FROM monitor.integration_logs WHERE provider_account_id = a.id AND endpoint = 'collect'
+    SELECT ts FROM monitor.integration_logs WHERE provider_account_id = a.id AND endpoint IN ('collect','collect-start')
     ORDER BY ts DESC LIMIT 1
   ) l ON true
+  LEFT JOIN LATERAL (
+    SELECT ts FROM monitor.integration_logs WHERE provider_account_id=a.id AND endpoint='collect' AND ok=true ORDER BY ts DESC LIMIT 1
+  ) success ON true
   GROUP BY a.provider
 )
 SELECT c.*, h.last_successful_collection_at, h.last_collection_attempt_at, h.accounts_with_errors

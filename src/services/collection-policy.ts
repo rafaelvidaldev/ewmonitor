@@ -23,7 +23,8 @@ export function shouldCollectAccount(options: {
   const cadence = minimumCadenceMs(options.provider, options.plantCount);
   // Even a manual request must not repeatedly hammer a rate-limited manufacturer.
   if (options.status === "limite") return elapsed >= Math.max(cadence, 15 * MINUTE);
-  return options.force || elapsed >= cadence;
+  // Force may refresh optional history after a due collection; it must not bypass provider budgets.
+  return elapsed >= cadence;
 }
 
 export function inspectReadingCoverage(
@@ -34,6 +35,9 @@ export function inspectReadingCoverage(
 ) {
   const expected = new Set(plantIds);
   const fresh = new Set<string>();
+  const measured = new Set<string>();
+  const received = new Set<string>();
+  const unverified = new Set<string>();
   const valid = readings.filter((r) => {
     const ts = r.ts.getTime();
     const hasData = [r.pvW, r.loadW, r.gridW, r.batteryW, r.batterySoc, r.gridVoltageV]
@@ -41,13 +45,22 @@ export function inspectReadingCoverage(
     if (!expected.has(r.providerPlantId) || !Number.isFinite(ts) ||
         ts > now.getTime() + MAX_FUTURE_SKEW_MS ||
         (!hasData && r.workMode === "unknown" && r.gridStatus === "unknown")) return false;
-    if (now.getTime() - ts <= maxAgeMs) fresh.add(r.providerPlantId);
+    if (now.getTime() - ts <= maxAgeMs) {
+      fresh.add(r.providerPlantId);
+      const source = r.raw && typeof r.raw === "object" ? (r.raw as Record<string,unknown>)._ew_timestamp_source : null;
+      if (source === "measurement") measured.add(r.providerPlantId);
+      else if (source === "received") received.add(r.providerPlantId);
+      else unverified.add(r.providerPlantId);
+    }
     return true;
   });
   return {
     valid,
     expectedCount: expected.size,
     freshCount: fresh.size,
+    measuredFreshCount: measured.size,
+    receivedOnlyFreshCount: [...received].filter(id=>!measured.has(id)).length,
+    unverifiedFreshCount: [...unverified].filter(id=>!measured.has(id)&&!received.has(id)).length,
     missingCount: expected.size - fresh.size,
     rejectedCount: readings.length - valid.length,
   };

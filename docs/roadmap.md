@@ -14,3 +14,16 @@ Prioridades: P0 confiabilidade/produção, P1 manutenção/experiência, P2 evol
 | P2 | Novas capacidades e análise proativa | Cada fabricante/modelo e métrica suportados confirmados; relatórios/estimativas claramente identificados; validar valor para cliente |
 
 Os documentos de Clareza 3D antigos são referência de criação, não lista de status atual. [Matriz](providers.md), [contratos](contracts/telemetry.md) e [runbook](operations/runbook.md) detalham critérios.
+
+
+## Registro de implementação — 28/12/2026
+
+- P0 API e autorização: escopo por recurso/empresa, isolamento RLS de vínculos e proteção de egress; teste HTTP sintético e migrações 0010–0012 em PostgreSQL descartável. A aplicação real requer autorização manual, SHA exato com CI aprovada e verificação transacional; não é automática após push.
+- P0 coleta: daemon por conta, concorrência controlada e lease com proteção de gravações, watchdog, heartbeat, cobertura por fabricante, origem de timestamps, contrato v2 aditivo, distinção entre null e zero. **Pendente:** host permanente, piloto de sete dias e SLOs medidos por fabricante.
+- P1 alertas: evidências recentes e consecutivas, deduplicação, modo geral de geração/envio, histórico preservado e auditoria de mudança. **Pendente:** período sombra e ajuste de limiares a partir de dados reais.
+- P1 interfaces: carregamento e seleção robustos, modo Clareza por padrão com 3D opcional, histórico e relatório de 30 dias completos + CSV, estados de ausência e cobertura, saúde por fabricante. **Pendente:** teste em aparelho real, TalkBack/VoiceOver e teste de usabilidade com clientes.
+- P1 manutenção: AGENTS, mapa e contratos, ADRs, runbook, Node 22, npm check e CI isolada. Extração incremental de rotas de segurança, scheduler, validação e componentes/hooks; os demais arquivos grandes continuam elegíveis para micro-refatorações verificadas.
+- Publicação: verificação de status e SHA de produção, instalação determinística, smoke test API e container CI. **Pendente:** logs/acesso autorizado Vercel, distribuição de build mobile e prova de publicação.
+- P2: relatório energético e rendimento específico observado com cobertura; incidentes com estado/dedup. **Pendente:** modelo esperado versus meteorologia com parâmetros da instalação, economia líquida com tarifa/créditos validados, integrações não confirmadas e entrega de relatórios/notificações mediante consentimento. Evitar apresentar estimativas como medições ou afirmar suporte sem fixture real.
+
+Critérios de release e rollback em [runbook](operations/runbook.md). Este registro não equivale a deploy em produção.

@@ -3,6 +3,8 @@ import {
   type PartialAlertRuleParams,
 } from "../alerts/params.js";
 import { isWithinLocalHourWindow } from "../alerts/rules.js";
+import { consecutiveEvidence, hasMeasurementTimestamp, isFreshMeasurement, isNonNegativeValue,
+  orderValidTimestamps, type EvidenceWindow } from "../alerts/evidence.js";
 import type {
   AlertEvaluationResult,
   AlertOpenAction,
@@ -38,6 +40,7 @@ export interface EvaluateInverterStringsInput {
   mpptConfigs?: MpptConfigMap;
   /** Other inverters of the same plant at the same timestamp (optional) */
   siblingInverters?: SiblingInverterSnapshot[];
+  evidenceWindow?: EvidenceWindow;
   /** Currently open alerts for this plant (filtered to this device by data.deviceId) */
   openAlerts: OpenAlert[];
   now: Date;
@@ -59,9 +62,12 @@ function median(values: number[]): number {
 }
 
 function getReadingPowerW(r: NormalizedInverterReading): number {
-  if (r.acPowerW !== null && Number.isFinite(r.acPowerW)) return r.acPowerW;
-  if (r.dcPowerW !== null && Number.isFinite(r.dcPowerW)) return r.dcPowerW;
-  return r.mppts.reduce((acc, m) => acc + (m.powerW ?? 0), 0);
+  if (isNonNegativeValue(r.acPowerW)) return r.acPowerW;
+  if (isNonNegativeValue(r.dcPowerW)) return r.dcPowerW;
+  // A partial MPPT sum is not a full inverter power measurement. If measured
+  // power is unavailable, fall back only when all reported MPPT powers are valid.
+  return r.mppts.length > 0 && r.mppts.every((m) => isNonNegativeValue(m.powerW))
+    ? r.mppts.reduce((acc, m) => acc + (m.powerW as number), 0) : 0;
 }
 
 /**
@@ -77,6 +83,7 @@ export function learnActiveMpptBaseline(params: {
   minInverterPowerW: number;
   minActiveCurrentA: number;
   minBaselineSamples: number;
+  now?: Date;
 }): LearnedMpptBaseline {
   const {
     historicalReadings,
@@ -91,7 +98,12 @@ export function learnActiveMpptBaseline(params: {
   const activeHits = new Map<number, number>();
   const sharesByMppt = new Map<number, number[]>();
 
+  const seenTimestamps = new Set<number>();
   for (const r of historicalReadings) {
+    const ts = r.ts.getTime();
+    if (!Number.isFinite(ts) || (params.now && r.ts > params.now) ||
+        !hasMeasurementTimestamp(r) || seenTimestamps.has(ts)) continue;
+    seenTimestamps.add(ts);
     if (
       !isWithinLocalHourWindow(r.ts, timeZone, windowStartHour, windowEndHour)
     ) {
@@ -99,14 +111,14 @@ export function learnActiveMpptBaseline(params: {
     }
     if (getReadingPowerW(r) < minInverterPowerW) continue;
 
-    const totalCurrent = r.mppts.reduce(
-      (sum, m) => sum + Math.max(0, m.currentA ?? 0),
-      0
-    );
+    const completeCurrents = r.mppts.length > 0 &&
+      r.mppts.every((m) => isNonNegativeValue(m.currentA));
+    const totalCurrent = completeCurrents
+      ? r.mppts.reduce((sum, m) => sum + (m.currentA as number), 0) : 0;
 
     for (const m of r.mppts) {
-      const cur = m.currentA ?? 0;
-      if (cur >= minActiveCurrentA) {
+      const cur = m.currentA;
+      if (isNonNegativeValue(cur) && cur >= minActiveCurrentA) {
         activeHits.set(m.index, (activeHits.get(m.index) ?? 0) + 1);
         if (totalCurrent > 0) {
           const arr = sharesByMppt.get(m.index) ?? [];
@@ -141,7 +153,8 @@ function findMppt(r: NormalizedInverterReading, idx: number): MpptReading | null
  * Deterministic MPPT / string problem detector (zero LLM / zero paid AI).
  * Evaluates:
  * 1. Auto-learned normal active MPPTs -> detects string_loss when current drops to ~0.
- * 2. Deviation vs (a) peer MPPTs on same inverter, (b) own historical share, (c) sibling inverters.
+ * 2. Deviation against proven comparable peer MPPTs and own historical share.
+ *    Sibling-inverter comparison requires a separate capacity-aware contract.
  * 3. Respects solar hours, min inverter power, consecutive cycles, deduplication, and manual
  *    `device_mppt_config.connected === false` (ignoring disconnected inputs even with parallel voltage).
  */
@@ -203,24 +216,23 @@ export function evaluateInverterStrings(
     return { toOpen, toResolve };
   }
 
-  const sortedRecent = [...input.recentReadings].sort(
-    (a, b) => b.ts.getTime() - a.ts.getTime()
-  );
-
-  // Filter recent readings that are inside the solar window and above min power
-  const validRecent = sortedRecent.filter(
-    (r) =>
-      isWithinLocalHourWindow(
-        r.ts,
-        tz,
-        cfg.windowStartHour,
-        cfg.windowEndHour
-      ) && getReadingPowerW(r) >= cfg.minInverterPowerW
-  );
-
-  if (validRecent.length === 0) {
+  const sortedRecent = orderValidTimestamps(input.recentReadings, input.now);
+  const qualifies = (r: NormalizedInverterReading) =>
+    isWithinLocalHourWindow(r.ts, tz, cfg.windowStartHour, cfg.windowEndHour) &&
+    getReadingPowerW(r) >= cfg.minInverterPowerW;
+  const latest = sortedRecent[0];
+  if (!latest || !isFreshMeasurement(latest, input.now, input.evidenceWindow?.maxLatestAgeMinutes) || !qualifies(latest)) {
     return { toOpen, toResolve };
   }
+
+  // Never filter away a contradictory, missing or low-power cycle: it must
+  // break the run of consecutive evidence.
+  const evidence = (
+    needed: number,
+    predicate: (r: NormalizedInverterReading) => boolean,
+    open?: OpenAlert,
+  ) => consecutiveEvidence(sortedRecent, input.now, needed,
+    (r) => qualifies(r) && predicate(r), input.evidenceWindow, open?.openedAt);
 
   // Learn normal active MPPTs from historical readings
   const baseline = learnActiveMpptBaseline({
@@ -231,10 +243,10 @@ export function evaluateInverterStrings(
     minInverterPowerW: cfg.minInverterPowerW,
     minActiveCurrentA: cfg.minActiveCurrentA,
     minBaselineSamples: cfg.minBaselineSamples,
+    now: input.now,
   });
 
   // Candidate MPPTs = union of learned active MPPTs + explicitly connected MPPTs + seen in latest reading
-  const latest = validRecent[0];
   const candidateSet = new Set<number>([
     ...baseline.activeMppts,
     ...latest.mppts.map((m) => m.index),
@@ -243,14 +255,8 @@ export function evaluateInverterStrings(
     if (v.connected) candidateSet.add(Number(k));
   }
 
-  const windowSlice = validRecent.slice(0, cfg.consecutiveCycles);
-  const hasEnoughCycles = windowSlice.length >= cfg.consecutiveCycles;
-
-  // Optional comparison (c): sibling inverters median AC power
-  const siblingPowers = (input.siblingInverters ?? [])
-    .filter((s) => s.deviceId !== input.deviceId && (s.acPowerW ?? 0) >= cfg.minInverterPowerW)
-    .map((s) => s.acPowerW as number);
-  const siblingMedianW = siblingPowers.length > 0 ? median(siblingPowers) : null;
+  // Absolute power comparisons against sibling inverters are not safe
+  // without synchronized samples and proven equivalent installed capacity.
 
   for (const idx of Array.from(candidateSet).sort((a, b) => a - b)) {
     // Skip inputs explicitly marked as NOT connected (even if voltage > 0 in parallel!)
@@ -262,18 +268,16 @@ export function evaluateInverterStrings(
     if (!isExpectedActive) continue;
 
     const latestMppt = findMppt(latest, idx);
-    const latestCurrent = latestMppt?.currentA ?? 0;
+    const latestCurrent = latestMppt?.currentA ?? null;
 
     // --------------------------------------------------------------
     // Check 1: String / MPPT loss (current < minActiveCurrentA for N cycles)
     // --------------------------------------------------------------
     const openLoss = findOpenForMppt("string_loss", idx);
-    const allLost =
-      hasEnoughCycles &&
-      windowSlice.every((r) => {
-        const m = findMppt(r, idx);
-        return (m?.currentA ?? 0) < cfg.minActiveCurrentA;
-      });
+    const allLost = evidence(cfg.consecutiveCycles, (r) => {
+      const current = findMppt(r, idx)?.currentA ?? null;
+      return isNonNegativeValue(current) && current < cfg.minActiveCurrentA;
+    }).length > 0;
 
     if (allLost && !openLoss) {
       toOpen.push({
@@ -295,7 +299,11 @@ export function evaluateInverterStrings(
       continue;
     }
 
-    if (openLoss && latestCurrent >= cfg.minActiveCurrentA) {
+    const recoveredLoss = openLoss && evidence(2, (r) => {
+      const current = findMppt(r, idx)?.currentA ?? null;
+      return isNonNegativeValue(current) && current >= cfg.minActiveCurrentA * 1.2;
+    }, openLoss).length > 0;
+    if (openLoss && recoveredLoss) {
       toResolve.push({
         kind: "resolve",
         type: "string_loss",
@@ -313,83 +321,49 @@ export function evaluateInverterStrings(
     }
 
     // --------------------------------------------------------------
-    // Check 2: Deviation vs peers (a), own history (b), or sibling inverters (c)
+    // Check 2: Deviation vs comparable peers or own history
     // --------------------------------------------------------------
+    if (allLost || (openLoss && !recoveredLoss)) continue;
     const openDev = findOpenForMppt("string_deviation", idx);
 
     const computeCycleDeviation = (r: NormalizedInverterReading): {
       pct: number;
-      source: "peers" | "history" | "siblings" | "none";
-    } => {
-      const m = findMppt(r, idx);
-      const cur = m?.currentA ?? 0;
-      const pow = m?.powerW ?? 0;
-
-      // (a) Compare against other connected active MPPTs on the same inverter
-      const peerCurrents = r.mppts
-        .filter(
-          (other) =>
-            other.index !== idx &&
-            mpptConfigs[other.index]?.connected !== false &&
-            (other.currentA ?? 0) >= cfg.minActiveCurrentA
-        )
-        .map((other) => other.currentA as number);
-
-      let maxPct = 0;
-      let source: "peers" | "history" | "siblings" | "none" = "none";
-
-      if (peerCurrents.length > 0) {
-        const peerMed = median(peerCurrents);
-        if (peerMed > 0 && cur < peerMed) {
-          const pct = ((peerMed - cur) / peerMed) * 100;
-          if (pct > maxPct) {
-            maxPct = pct;
-            source = "peers";
-          }
-        }
-      }
-
-      // (b) Compare against own historical current share
+      source: "peers" | "history";
+    } | null => {
+      const cur = findMppt(r, idx)?.currentA ?? null;
       const expectedShare = baseline.expectedShareByMppt.get(idx);
-      const totalCurrent = r.mppts.reduce(
-        (sum, other) =>
-          mpptConfigs[other.index]?.connected === false
-            ? sum
-            : sum + Math.max(0, other.currentA ?? 0),
-        0
-      );
-      if (expectedShare && expectedShare > 0.05 && totalCurrent > 0) {
-        const actualShare = cur / totalCurrent;
-        if (actualShare < expectedShare) {
-          const pct = ((expectedShare - actualShare) / expectedShare) * 100;
-          if (pct > maxPct) {
-            maxPct = pct;
-            source = "history";
-          }
-        }
+      if (!isNonNegativeValue(cur) || !expectedShare) return null;
+      const comparablePeers = r.mppts.filter((other) => {
+        const share = baseline.expectedShareByMppt.get(other.index);
+        return other.index !== idx && mpptConfigs[other.index]?.connected !== false &&
+          !!share && share / expectedShare >= 0.8 && share / expectedShare <= 1.25 &&
+          isNonNegativeValue(other.currentA) && other.currentA >= cfg.minActiveCurrentA;
+      }).map((other) => other.currentA as number);
+      let result: {pct: number; source: "peers" | "history"} | null = null;
+      if (comparablePeers.length > 0) {
+        const peerMed = median(comparablePeers);
+        if (peerMed > 0) result = {pct: Math.max(0, (peerMed - cur) / peerMed * 100), source: "peers"};
       }
-
-      // (c) Compare against sibling inverters of the same plant (when single-MPPT or uniform drop)
-      if (siblingMedianW && siblingMedianW > 0 && r.mppts.length === 1 && pow > 0) {
-        if (pow < siblingMedianW) {
-          const pct = ((siblingMedianW - pow) / siblingMedianW) * 100;
-          if (pct > maxPct) {
-            maxPct = pct;
-            source = "siblings";
-          }
-        }
+      // Share comparison requires a complete set of the known active MPPTs.
+      // A missing peer is not a current measurement of zero.
+      const activeIds = [...baseline.activeMppts].filter((index) => mpptConfigs[index]?.connected !== false);
+      const activeCurrents = activeIds.map((index) => findMppt(r, index)?.currentA ?? null);
+      const complete = activeCurrents.length > 0 && activeCurrents.every(isNonNegativeValue);
+      const totalCurrent = complete ? activeCurrents.reduce((sum, other) => sum + other, 0) : 0;
+      if (expectedShare > 0.05 && totalCurrent > 0) {
+        const pct = Math.max(0, (expectedShare - cur / totalCurrent) / expectedShare * 100);
+        if (!result || pct > result.pct) result = {pct, source: "history"};
       }
-
-      return { pct: maxPct, source };
+      return result;
     };
 
-    const cycleDevs = windowSlice.map(computeCycleDeviation);
-    const allDeviating =
-      hasEnoughCycles &&
-      cycleDevs.every((d) => d.pct >= cfg.warningDeviationPct);
+    const latestDev = computeCycleDeviation(latest);
+    const allDeviating = evidence(cfg.consecutiveCycles, (r) => {
+      const deviation = computeCycleDeviation(r);
+      return deviation !== null && deviation.pct >= cfg.warningDeviationPct;
+    }).length > 0;
 
-    if (allDeviating && !openDev) {
-      const latestDev = cycleDevs[0];
+    if (allDeviating && !openDev && latestDev) {
       const severity: AlertSeverity =
         latestDev.pct >= cfg.criticalDeviationPct ? "alta" : "media";
       toOpen.push({
@@ -409,8 +383,10 @@ export function evaluateInverterStrings(
         },
       });
     } else if (
-      openDev &&
-      cycleDevs[0].pct < cfg.warningDeviationPct * 0.7
+      openDev && latestDev && evidence(2, (r) => {
+        const deviation = computeCycleDeviation(r);
+        return deviation !== null && deviation.pct < cfg.warningDeviationPct * 0.7;
+      }, openDev).length > 0
     ) {
       toResolve.push({
         kind: "resolve",
@@ -423,7 +399,7 @@ export function evaluateInverterStrings(
           deviceId: input.deviceId,
           deviceLabel: input.deviceLabel,
           mpptIndex: idx,
-          deviationPct: Number(cycleDevs[0].pct.toFixed(1)),
+          deviationPct: Number(latestDev.pct.toFixed(1)),
         },
       });
     }

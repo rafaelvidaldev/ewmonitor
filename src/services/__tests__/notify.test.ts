@@ -52,6 +52,9 @@ describe("notify — quiet hours & severity override", () => {
     const fakeDb = {
       query: vi.fn(async (sql: string, params: unknown[] = []) => {
         queries.push({ sql, params });
+        if (sql.includes("FROM monitor.tenants")) {
+          return { rows: [{ generation_enabled: true, notifications_enabled: true }] };
+        }
         if (sql.includes("FROM monitor.members")) {
           return { rows: [{ user_id: "team-1" }] };
         }
@@ -121,5 +124,60 @@ describe("notify — quiet hours & severity override", () => {
     expect(
       queries.some((q) => q.sql.includes("DELETE FROM monitor.push_tokens"))
     ).toBe(true);
+  });
+});
+
+describe("notify — tenant alert mode & recipient isolation", () => {
+  const base = {
+    alertId: "alert-1", tenantId: "tenant-1", plantId: "plant-1",
+    plantName: "Private plant", severity: "alta" as const,
+    action: {kind:"open" as const, type:"grid_outage" as const, severity:"alta" as const,
+      plantId:"plant-1", notifyAudience:"customer_and_team" as const, data:{}},
+  };
+  it("does not notify (or enumerate recipients) in shadow, paused, or mismatching tenant/plant cases", async () => {
+    for (const rows of [[{generation_enabled:true, notifications_enabled:false}], [{generation_enabled:false, notifications_enabled:false}], []]) {
+      const fakeDb = {query:vi.fn(async () => ({rows}))};
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      const result = await dispatchAlertNotifications({...base, db:fakeDb as never, fetchImpl:fetch});
+      expect(result.sent).toBe(0);
+      expect(fakeDb.query).toHaveBeenCalledTimes(1);
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  });
+  it("rechecks mode before dispatch and never sends subsequent notification after shadow is enabled", async () => {
+    let policyReads = 0;
+    const queries:string[] = [];
+    const fakeDb = {query:vi.fn(async (sql:string) => {
+      queries.push(sql);
+      if (sql.includes("FROM monitor.tenants")) return {rows:[{generation_enabled:true, notifications_enabled:++policyReads === 1}]};
+      if (sql.includes("FROM monitor.members")) return {rows:[{user_id:"team-1"}]};
+      if (sql.includes("FROM monitor.plant_customers")) return {rows:[{user_id:"cust-1"}]};
+      if (sql.includes("FROM monitor.push_tokens")) return {rows:[{user_id:"cust-1",expo_token:"ExponentPushToken[VALID]",platform:"ios"}]};
+      return {rows:[]};
+    })};
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const result = await dispatchAlertNotifications({...base,db:fakeDb as never,fetchImpl:fetch});
+    expect(result.sent).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(queries.find(sql=>sql.includes("FROM monitor.plant_customers"))).toContain("p.tenant_id = $2");
+    expect(queries.find(sql=>sql.includes("FROM monitor.plant_customers"))).toContain("m.tenant_id = p.tenant_id");
+    expect(queries.find(sql=>sql.includes("FROM monitor.push_tokens"))).toContain("NOT EXISTS");
+    expect(queries.find(sql=>sql.includes("FROM monitor.push_tokens"))).toContain("newer.expo_token = pt.expo_token");
+  });
+  it("suppresses unsolicited recovery of an incident whose opening was muted", async () => {
+    const fakeDb = {query:vi.fn(async (sql:string) => {
+      if (sql.includes("FROM monitor.tenants")) return {rows:[{generation_enabled:true, notifications_enabled:true}]};
+      if (sql.includes("FROM monitor.members")) return {rows:[{user_id:"team-1"}]};
+      if (sql.includes("FROM monitor.plant_customers")) return {rows:[{user_id:"cust-1"}]};
+      return {rows:[]}; // no previously delivered opening
+    })};
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const result = await dispatchAlertNotifications({...base, db:fakeDb as never, fetchImpl:fetch,
+      action:{kind:"resolve",type:"grid_outage",notifyRecovery:true,notifyAudience:"customer_and_team",data:{}}});
+    expect(result.sent).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fakeDb.query.mock.calls.some(([sql])=>sql.includes("FROM monitor.notifications"))).toBe(true);
+    expect(fakeDb.query.mock.calls.some(([sql])=>sql.includes("FROM monitor.push_tokens"))).toBe(false);
   });
 });

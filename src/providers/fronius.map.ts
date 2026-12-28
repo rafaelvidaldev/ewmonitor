@@ -1,3 +1,4 @@
+import { measurementFromIso, telemetryTimestamp, unitIsCompatible } from "./telemetry-metadata.js";
 import type {
   DeviceKind,
   GridStatus,
@@ -90,7 +91,7 @@ function channelToWatts(ch: FroniusChannel | undefined): number | null {
   if (n === null) return null;
   const unit = (ch.unit ?? "").trim().toLowerCase();
   if (unit === "kw") return n * 1000;
-  return n;
+  return unitIsCompatible(unit, "W") ? n : null;
 }
 
 function channelToKwh(ch: FroniusChannel | undefined): number | null {
@@ -100,7 +101,7 @@ function channelToKwh(ch: FroniusChannel | undefined): number | null {
   const unit = (ch.unit ?? "").trim().toLowerCase();
   if (unit === "wh") return Number((n / 1000).toFixed(3));
   if (unit === "mwh") return Number((n * 1000).toFixed(3));
-  return Number(n.toFixed(3));
+  return unitIsCompatible(unit,"kWh") ? Number(n.toFixed(3)) : null;
 }
 
 export function mapFroniusPvSystemToPlantRef(raw: FroniusPvSystemRaw): PlantRef {
@@ -191,8 +192,8 @@ export function mapFroniusFlowToReading(
   const batteryW =
     batDirectW !== null
       ? batDirectW
-      : batChargeW !== null || batDischargeW !== null
-        ? (batDischargeW ?? 0) - (batChargeW ?? 0)
+      : batChargeW !== null && batDischargeW !== null
+        ? batDischargeW - batChargeW
         : null;
 
   const batterySoc = toFiniteNumber(
@@ -200,8 +201,7 @@ export function mapFroniusFlowToReading(
   );
 
   const { gridStatus, workMode } = mapFroniusStatus(flow);
-  const parsedTs = flow.data?.logDateTime ? new Date(flow.data.logDateTime) : now;
-  const ts = parsedTs;
+  const {ts,metadata}=telemetryTimestamp(measurementFromIso(flow.data?.logDateTime),now);
 
   return {
     providerPlantId: pvSystemId,
@@ -214,7 +214,7 @@ export function mapFroniusFlowToReading(
     gridVoltageV: null,
     gridStatus,
     workMode,
-    raw: flow,
+    raw: {...flow,...metadata},
   };
 }
 
@@ -302,15 +302,18 @@ export function mapFroniusHistPointToInverterReading(
     ? Number(dcSum.toFixed(1))
     : null;
 
-  const durationSec = point.logDuration && point.logDuration > 0 ? point.logDuration : 300;
-  const energyWh = toFiniteNumber(byName.get("EnergyExported")?.value);
-  const apparentVa = toFiniteNumber(byName.get("ApparentPower")?.value);
+  const durationSec = point.logDuration && point.logDuration > 0 ? point.logDuration : null;
+  const exportedKwh = channelToKwh(byName.get("EnergyExported"));
+  // EnergyExported is Wh by endpoint contract when unit omitted.
+  const energyWh = byName.get("EnergyExported")?.unit ? (exportedKwh !== null ? exportedKwh * 1000 : null)
+    : toFiniteNumber(byName.get("EnergyExported")?.value);
+  const apparent = byName.get("ApparentPower");
+  const apparentVa = unitIsCompatible(apparent?.unit,"VA") ? toFiniteNumber(apparent?.value) : null;
   const pf = toFiniteNumber(byName.get("PowerFactor")?.value);
-  const acPowerW =
-    energyWh !== null
+  const acPowerW = energyWh !== null && durationSec !== null
       ? Number(((energyWh * 3600) / durationSec).toFixed(1))
-      : apparentVa !== null
-        ? Number((apparentVa * (pf ?? 1)).toFixed(1))
+      : apparentVa !== null && pf !== null && Math.abs(pf)<=1
+        ? Number((apparentVa * Math.abs(pf)).toFixed(1))
         : null;
 
   const efficiencyPct =
@@ -327,8 +330,7 @@ export function mapFroniusHistPointToInverterReading(
     toFiniteNumber(byName.get("TemperaturePowerstage")?.value) ??
     toFiniteNumber(byName.get("Temperature")?.value);
 
-  const parsedTs = new Date(point.logDateTime);
-  const ts = Number.isNaN(parsedTs.getTime()) ? new Date() : parsedTs;
+  const {ts,metadata}=telemetryTimestamp(measurementFromIso(point.logDateTime),new Date());
 
   return {
     providerPlantId: pvSystemId,
@@ -340,6 +342,6 @@ export function mapFroniusHistPointToInverterReading(
     efficiencyPct,
     gridVoltageV,
     mppts,
-    raw: point,
+    raw: {...point,...metadata},
   };
 }

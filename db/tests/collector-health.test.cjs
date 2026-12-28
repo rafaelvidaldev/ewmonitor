@@ -9,6 +9,10 @@ test("health report uses read-only transaction and releases the connection", asy
   assert.deepEqual(await report(db), rows);
   assert.equal(calls[0], "BEGIN READ ONLY");
   assert.match(calls[2], /latest_record_at/);
+  assert.match(calls[2], /fresh_measured_plants/);
+  assert.match(calls[2], /fresh_received_only_plants/);
+  assert.match(calls[2], /fresh_unverified_plants/);
+  assert.match(calls[2], /collect-start/);
   assert.equal(calls.at(-1), "COMMIT");
   assert.ok(released);
 });

@@ -1,0 +1,48 @@
+name: Apply reviewed EWMonitor security migrations
+# Manual approval only; pushes and successful quality checks cannot mutate production schema.
+on:
+  workflow_dispatch:
+    inputs:
+      confirmed:
+        description: "Autorizar aplicação das migrações de segurança 0010–0012 no Neon de produção"
+        required: true
+        type: boolean
+        default: false
+      expected_sha:
+        description: "SHA exato da main já validada pela Quality CI"
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ewmonitor-schema-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: github.ref == 'refs/heads/main' && inputs.confirmed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Verify approved SHA and isolated quality CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          test "$current" = "$EXPECTED_SHA"
+          succeeded=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/quality.yml/runs?head_sha=$EXPECTED_SHA&event=push&status=success" --jq '.total_count')
+          test "$succeeded" -ge 1
+      - run: npm ci
+      - run: node --test db/tests/security-migration.test.cjs
+      - name: Apply and verify only migrations 0010 through 0012
+        run: node db/migrate-security.cjs
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}

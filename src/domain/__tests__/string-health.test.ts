@@ -192,3 +192,45 @@ describe("evaluateInverterStrings — deterministic MPPT/string diagnostics (no 
     expect(nightRes.toOpen).toHaveLength(0);
   });
 });
+
+describe("MPPT telemetry quality", () => {
+  const now = new Date("2026-12-11T12:15:00-03:00");
+  const lost = [
+    invReading("2026-12-11T12:10:00-03:00", [{index:1, voltageV:560, currentA:8},{index:2, voltageV:560, currentA:0}]),
+    invReading("2026-12-11T12:05:00-03:00", [{index:1, voltageV:560, currentA:8},{index:2, voltageV:560, currentA:0}]),
+    invReading("2026-12-11T12:00:00-03:00", [{index:1, voltageV:560, currentA:8},{index:2, voltageV:560, currentA:0}]),
+  ];
+  const evaluate = (recentReadings:NormalizedInverterReading[], openAlerts:OpenAlert[] = [], historicalReadings = HEALTHY_HISTORY) =>
+    evaluateInverterStrings({plant:PLANT,deviceId:"dev-1",deviceLabel:"Test",recentReadings, historicalReadings, openAlerts,now});
+  it("does not treat null/missing MPPT current as measured zero or skip unknown samples", () => {
+    const withNull = {...lost[1],mppts:lost[1].mppts.map(m=>m.index===2?{...m,currentA:null}:m)};
+    const withAbsent = {...lost[1],mppts:lost[1].mppts.filter(m=>m.index!==2)};
+    expect(evaluate([lost[0],withNull,lost[2]]).toOpen).toEqual([]);
+    expect(evaluate([lost[0],withAbsent,lost[2]]).toOpen).toEqual([]);
+    expect(evaluate(lost).toOpen.some(a=>a.type==="string_loss")).toBe(true);
+  });
+  it("rejects stale, receipt-only, duplicate and gapped electrical samples", () => {
+    const scenarios = [
+      lost.map(r=>({...r,ts:new Date(r.ts.getTime()-30*60_000)})),
+      [{...lost[0],raw:{_ew_timestamp_source:"received"}},lost[1],lost[2]],
+      [lost[0],lost[0],lost[0]],
+      [lost[0],{...lost[1],ts:new Date("2026-12-11T11:50:00-03:00")}, {...lost[2],ts:new Date("2026-12-11T11:45:00-03:00")}],
+    ];
+    for (const readings of scenarios) expect(evaluate(readings).toOpen).toEqual([]);
+  });
+  it("does not recover a deviation without a usable comparison reference", () => {
+    const healthy = lost.map(r=>({...r,mppts:[{index:2,voltageV:560,currentA:8,powerW:4480}]}));
+    const active:OpenAlert[] = [{id:"dev-alert",type:"string_deviation",severity:"media",status:"aberto",
+      openedAt:new Date("2026-12-11T11:55:00-03:00"),data:{deviceId:"dev-1",mpptIndex:2}}];
+    expect(evaluate(healthy,active).toResolve).toEqual([]);
+    expect(evaluate(healthy,active,[]).toResolve).toEqual([]);
+  });
+  it("does not recover string loss on one cycle or at the threshold; two fresh samples above hysteresis do", () => {
+    const active:OpenAlert[] = [{id:"loss-alert",type:"string_loss",severity:"alta",status:"aberto",
+      openedAt:new Date("2026-12-11T11:55:00-03:00"),data:{deviceId:"dev-1",mpptIndex:2}}];
+    const healthy = lost.map(r=>({...r,mppts:r.mppts.map(m=>m.index===2?{...m,currentA:7,powerW:3920}:m)}));
+    expect(evaluate(healthy.slice(0,1),active).toResolve).toEqual([]);
+    expect(evaluate(healthy.map(r=>({...r,mppts:r.mppts.map(m=>m.index===2?{...m,currentA:0.51}:m)})),active).toResolve).toEqual([]);
+    expect(evaluate(healthy,active).toResolve.some(a=>a.type==="string_loss")).toBe(true);
+  });
+});

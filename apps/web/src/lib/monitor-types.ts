@@ -78,6 +78,12 @@ export interface AlertRow {
 
 export interface HealthSummary {
   lastCollectionAt?: string | null;
+  providerHealth?: Array<{
+    provider: string; active_plants: number;
+    recent_measured: number; recent_received: number; recent_unknown: number;
+    missing: number; stale: number; accounts_with_errors: number;
+    last_attempt_at: string | null; last_success_at: string | null;
+  }>;
   offlinePlants: Array<{
     id: string;
     name: string;

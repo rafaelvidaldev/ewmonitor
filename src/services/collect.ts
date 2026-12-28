@@ -6,7 +6,8 @@ import {
   evaluateRegional,
   type RegionalPlantSnapshot,
 } from "../domain/alerts/regional.js";
-import { evaluateAlerts } from "../domain/alerts/rules.js";
+import { evaluateAlerts, evaluateCommunicationAlert } from "../domain/alerts/rules.js";
+import { resolveAlertDeliveryPolicy } from "../domain/alerts/policy.js";
 import {
   evaluateInverterStrings,
   type MpptConfigMap,
@@ -78,6 +79,7 @@ interface PlantDbRow {
   has_battery: boolean;
   city: string | null;
   timezone: string;
+  created_at: Date;
 }
 
 interface AccountDbRow extends ProviderAccountRecord {
@@ -382,12 +384,13 @@ async function collectAccount(options: {
   db: Pool;
   acc: AccountDbRow;
   tenantParams: PartialAlertRuleParams;
+  alertPolicy: ReturnType<typeof resolveAlertDeliveryPolicy>;
   now: Date;
   explicitNow: boolean;
   force: boolean;
   fetchImpl?: FetchLike;
 }): Promise<AccountCollectOutcome> {
-  const { db, acc, tenantParams, now, explicitNow, force, fetchImpl } = options;
+  const { db, acc, tenantParams, alertPolicy, now, explicitNow, force, fetchImpl } = options;
   const startedMs = Date.now();
 
   let readingsUpserted = 0;
@@ -415,7 +418,7 @@ async function collectAccount(options: {
 
     const [plantsRes, metaRes, preloadedHuaweiDevsRes] = await Promise.all([
       db.query<PlantDbRow>(
-        `SELECT id, tenant_id, provider_account_id, provider_plant_id, name, kind, has_battery, city, timezone
+        `SELECT id, tenant_id, provider_account_id, provider_plant_id, name, kind, has_battery, city, timezone, created_at
          FROM monitor.plants
          WHERE provider_account_id = $1 AND active = true`,
         [acc.id]
@@ -440,7 +443,7 @@ async function collectAccount(options: {
             WHERE provider_account_id = $1 AND endpoint = 'fetchDailyEnergy' AND ok = true) AS last_daily_ok_at,
            (SELECT max(ts)
             FROM monitor.integration_logs
-            WHERE provider_account_id = $1 AND endpoint = 'collect') AS last_collect_at,
+            WHERE provider_account_id = $1 AND endpoint IN ('collect','collect-start')) AS last_collect_at,
            (SELECT max(ts) FROM monitor.integration_logs
             WHERE provider_account_id = $1 AND endpoint = 'fetchInverterReadings') AS last_inverter_attempt_at`,
         [acc.id]
@@ -494,6 +497,12 @@ async function collectAccount(options: {
         readingsUpserted: 0, inverterReadingsUpserted: 0, dailyUpserted: 0, alertsOpened: 0, alertsResolved: 0,
       };
     }
+
+    // Persist start before the first provider call; a crash still consumes its quota slot.
+    await db.query(
+      `INSERT INTO monitor.integration_logs (provider_account_id, endpoint, ok, message)
+       VALUES ($1, 'collect-start', true, 'Collection attempt started')`, [acc.id]
+    );
 
     const preloadedHuaweiDevices: HuaweiDeviceRaw[] =
       preloadedHuaweiDevsRes.rows
@@ -1002,8 +1011,9 @@ async function collectAccount(options: {
           efficiency_pct: string | null;
           grid_voltage_v: string | null;
           mppts: MpptReading[];
+          raw: unknown;
         }>(
-          `SELECT r.device_id, r.ts, r.ac_power_w, r.dc_power_w, r.temperature_c, r.efficiency_pct, r.grid_voltage_v, r.mppts
+          `SELECT r.device_id, r.ts, r.ac_power_w, r.dc_power_w, r.temperature_c, r.efficiency_pct, r.grid_voltage_v, r.mppts, r.raw
            FROM unnest($1::uuid[]) AS ids(device_id)
            CROSS JOIN LATERAL (
              SELECT * FROM monitor.inverter_readings
@@ -1042,14 +1052,14 @@ async function collectAccount(options: {
           gridVoltageV:
             r.grid_voltage_v !== null ? Number(r.grid_voltage_v) : null,
           mppts: Array.isArray(r.mppts) ? r.mppts : [],
-          raw: {},
+          raw: r.raw,
         });
         readingsByDevice.set(r.device_id, list);
       }
     }
 
     // 3. Evaluate per-plant alerts + deterministic MPPT/string diagnostics
-    for (const p of plantsRes.rows) {
+    for (const p of (alertPolicy.generate ? plantsRes.rows : [])) {
       const recentReadings = recentByPlant.get(p.id) ?? [];
       const openAlerts = openAlertsByPlant.get(p.id) ?? [];
 
@@ -1069,7 +1079,11 @@ async function collectAccount(options: {
         openAlerts,
         now,
         params: tenantParams,
+        monitoringSince: p.created_at ? new Date(p.created_at) : null,
       });
+      // A separate watchdog handles silence even if all provider calls fail.
+      evalRes.toOpen = evalRes.toOpen.filter(action => action.type !== "no_communication");
+      evalRes.toResolve = evalRes.toResolve.filter(action => action.type !== "no_communication");
 
       if (shouldRunStringDiag) {
         const plantInverters = invertersByPlant.get(p.id) ?? [];
@@ -1123,7 +1137,7 @@ async function collectAccount(options: {
         const alertId = ins.rows[0]?.id;
         if (alertId) {
           alertsOpened += 1;
-          await dispatchAlertNotifications({
+          if (alertPolicy.sendNotifications) await dispatchAlertNotifications({
             db,
             alertId,
             tenantId: p.tenant_id,
@@ -1140,16 +1154,17 @@ async function collectAccount(options: {
 
       for (const action of evalRes.toResolve) {
         if (!action.alertId) continue;
-        await db.query(
+        const resolved = await db.query(
           `UPDATE monitor.alerts
            SET status = 'resolvido', resolved_at = $2
-           WHERE id = $1 AND status <> 'resolvido'`,
+           WHERE id = $1 AND status <> 'resolvido' RETURNING id`,
           [action.alertId, now.toISOString()]
         );
+        if (!resolved.rowCount) continue;
         alertsResolved += 1;
 
         if (action.notifyRecovery) {
-          await dispatchAlertNotifications({
+          if (alertPolicy.sendNotifications) await dispatchAlertNotifications({
             db,
             alertId: action.alertId,
             tenantId: p.tenant_id,
@@ -1272,13 +1287,79 @@ async function collectAccount(options: {
   }
 }
 
+async function runCommunicationWatchdog(options: {
+  db: Pool; tenantId: string; now: Date; fetchImpl?: FetchLike;
+  policy: ReturnType<typeof resolveAlertDeliveryPolicy>;
+  params: PartialAlertRuleParams; summary: CollectSummary;
+}): Promise<void> {
+  const { db, tenantId, now, fetchImpl, policy, params, summary } = options;
+  if (!policy.generate) return;
+  const plants = await db.query<PlantDbRow & {
+    ts: Date | null; grid_status: NormalizedReading["gridStatus"] | null;
+    work_mode: NormalizedReading["workMode"] | null; raw: unknown;
+  }>(
+    `SELECT p.id,p.tenant_id,p.provider_account_id,p.provider_plant_id,p.name,p.kind,p.has_battery,p.city,p.timezone,p.created_at,
+      r.ts,r.grid_status,r.work_mode,r.raw
+      FROM monitor.plants p LEFT JOIN LATERAL (
+        SELECT ts,grid_status,work_mode,raw FROM monitor.readings WHERE plant_id=p.id ORDER BY ts DESC LIMIT 1
+      ) r ON true WHERE p.tenant_id=$1 AND p.active`, [tenantId]
+  );
+  const open = await db.query<{ id:string; plant_id:string; severity:OpenAlert["severity"]; status:OpenAlert["status"]; opened_at:Date; data: Record<string, unknown> }>(
+    `SELECT id,plant_id,severity,status,opened_at,data FROM monitor.alerts
+      WHERE tenant_id=$1 AND type='no_communication' AND status<>'resolvido'`,[tenantId]
+  );
+  const byPlant = new Map<string, OpenAlert[]>();
+  for (const a of open.rows) {
+    const list = byPlant.get(a.plant_id) ?? [];
+    list.push({id:a.id,type:"no_communication",severity:a.severity,status:a.status,openedAt:new Date(a.opened_at),data:a.data});
+    byPlant.set(a.plant_id,list);
+  }
+  for (const p of plants.rows) {
+    const recentReadings: NormalizedReading[] = p.ts ? [{
+      providerPlantId:p.provider_plant_id,ts:new Date(p.ts),pvW:null,loadW:null,gridW:null,
+      batteryW:null,batterySoc:null,gridVoltageV:null,gridStatus:p.grid_status ?? "unknown",
+      workMode:p.work_mode ?? "unknown",raw:p.raw,
+    }] : [];
+    const evaluation = evaluateCommunicationAlert({
+      plant:{id:p.id,tenantId:p.tenant_id,name:p.name,kind:p.kind,hasBattery:p.has_battery,city:p.city,timezone:p.timezone},
+      recentReadings,openAlerts:byPlant.get(p.id) ?? [],now,params,monitoringSince:p.created_at ? new Date(p.created_at) : null,
+    });
+    for (const action of evaluation.toOpen) {
+      const result = await db.query<{id:string}>(
+        `INSERT INTO monitor.alerts (tenant_id,plant_id,type,severity,status,data)
+         VALUES ($1,$2,$3,$4,'aberto',$5) ON CONFLICT DO NOTHING RETURNING id`,
+        [tenantId,p.id,action.type,action.severity,JSON.stringify(action.data)]
+      );
+      const alertId = result.rows[0]?.id;
+      if (!alertId) continue;
+      summary.alertsOpened++;
+      if (policy.sendNotifications) await dispatchAlertNotifications({db,alertId,tenantId,plantId:p.id,plantName:p.name,timeZone:p.timezone,action,severity:action.severity,now,fetchImpl});
+    }
+    for (const action of evaluation.toResolve) {
+      if (!action.alertId) continue;
+      const result = await db.query(
+        `UPDATE monitor.alerts SET status='resolvido',resolved_at=$2 WHERE id=$1 AND status<>'resolvido' RETURNING id`,
+        [action.alertId,now.toISOString()]
+      );
+      if (!result.rowCount) continue;
+      summary.alertsResolved++;
+      if(policy.sendNotifications && action.notifyRecovery) await dispatchAlertNotifications({db,alertId:action.alertId,tenantId,plantId:p.id,plantName:p.name,timeZone:p.timezone,action,severity:"info",now,fetchImpl});
+    }
+  }
+}
+
 export async function runCollector(options: {
   db: Pool;
   now?: Date;
   fetchImpl?: FetchLike;
   force?: boolean;
+  tenantId?: string;
+  accountId?: string;
+  signal?: AbortSignal;
+  watchdogOnly?: boolean;
 }): Promise<CollectSummary> {
-  const { db, fetchImpl, force = true } = options;
+  const { db, fetchImpl, force = false, tenantId, accountId, signal, watchdogOnly = false } = options;
+  signal?.throwIfAborted();
   const explicitNow = options.now !== undefined;
   const now = options.now ?? new Date();
   const collectStartedMs = Date.now();
@@ -1299,38 +1380,49 @@ export async function runCollector(options: {
 
   const accountsRes = await db.query<AccountDbRow>(
     `SELECT pa.id, pa.tenant_id, pa.provider, pa.label, pa.base_url, pa.vault_secret_id, pa.status,
-            pa.last_ok_at, ps.encrypted_payload, ps.encrypted_session, ps.session_updated_at
+            pa.last_ok_at, CASE WHEN $3::boolean THEN NULL ELSE ps.encrypted_payload END AS encrypted_payload,
+            CASE WHEN $3::boolean THEN NULL ELSE ps.encrypted_session END AS encrypted_session, ps.session_updated_at
      FROM monitor.provider_accounts pa
      LEFT JOIN monitor.provider_secrets ps ON ps.id = pa.vault_secret_id
-     ORDER BY pa.created_at ASC`
+     WHERE ($1::uuid IS NULL OR pa.tenant_id=$1::uuid) AND ($2::uuid IS NULL OR pa.id=$2::uuid)
+     ORDER BY pa.created_at ASC`, [tenantId ?? null, accountId ?? null, watchdogOnly]
   );
 
   const touchedTenants = new Set<string>(
     accountsRes.rows.map((a) => a.tenant_id)
   );
   const paramsByTenant = new Map<string, PartialAlertRuleParams>();
+  const policiesByTenant = new Map<string, ReturnType<typeof resolveAlertDeliveryPolicy>>();
 
   if (touchedTenants.size > 0) {
     const paramsRes = await db.query<{
       tenant_id: string;
       params: PartialAlertRuleParams;
+      generation_enabled: boolean;
+      notifications_enabled: boolean;
     }>(
-      `SELECT tenant_id, params
-       FROM monitor.tenant_alert_params
-       WHERE tenant_id = ANY($1::uuid[])`,
+      `SELECT t.id AS tenant_id, p.params,
+          COALESCE((to_jsonb(t)->>'alert_generation_enabled')::boolean, true) AS generation_enabled,
+          COALESCE((to_jsonb(t)->>'alert_notifications_enabled')::boolean, true) AS notifications_enabled
+       FROM monitor.tenants t LEFT JOIN monitor.tenant_alert_params p ON p.tenant_id=t.id
+       WHERE t.id = ANY($1::uuid[])`,
       [[...touchedTenants]]
     );
     for (const row of paramsRes.rows) {
       paramsByTenant.set(row.tenant_id, row.params ?? {});
+      policiesByTenant.set(row.tenant_id, resolveAlertDeliveryPolicy({generationEnabled: row.generation_enabled, notificationsEnabled: row.notifications_enabled}));
     }
   }
 
   // Run all provider accounts in parallel so one slow/throttled provider never delays the others
-  const settled = await runWithConcurrency(accountsRes.rows, 4, async (acc) => {
+  const workAccounts = watchdogOnly ? [] : accountsRes.rows;
+  const settled = await runWithConcurrency(workAccounts, 4, async (acc) => {
+      signal?.throwIfAborted();
       const [outcome] = await Promise.allSettled([collectAccount({
         db,
         acc,
         tenantParams: paramsByTenant.get(acc.tenant_id) ?? {},
+        alertPolicy: policiesByTenant.get(acc.tenant_id) ?? resolveAlertDeliveryPolicy({}),
         now,
         explicitNow,
         force,
@@ -1341,7 +1433,7 @@ export async function runCollector(options: {
 
   for (let i = 0; i < settled.length; i += 1) {
     const res = settled[i];
-    const acc = accountsRes.rows[i];
+    const acc = workAccounts[i];
     if (res.status === "fulfilled") {
       const outcome = res.value;
       summary.accountTimings.push(outcome.timing);
@@ -1373,8 +1465,16 @@ export async function runCollector(options: {
     }
   }
 
-  // 4. Evaluate regional outages per tenant
-  for (const tenantId of touchedTenants) {
+  signal?.throwIfAborted();
+  // 4. The always-on scheduler runs this independently of the per-account jobs.
+  // One-shot callers run it after their provider jobs, even if those fail.
+  for (const tenantId of (accountId && !watchdogOnly ? [] : touchedTenants)) {
+    signal?.throwIfAborted();
+    const policy = policiesByTenant.get(tenantId) ?? resolveAlertDeliveryPolicy({});
+    if (!policy.generate) continue;
+    await runCommunicationWatchdog({
+      db, tenantId, now, fetchImpl, policy, params: paramsByTenant.get(tenantId) ?? {}, summary,
+    });
     const snapshotsRes = await db.query<{
       plant_id: string;
       name: string;
@@ -1383,12 +1483,13 @@ export async function runCollector(options: {
       ts: Date | null;
       grid_status: NormalizedReading["gridStatus"] | null;
       work_mode: NormalizedReading["workMode"] | null;
+      raw: unknown;
     }>(
       `SELECT p.id AS plant_id, p.name, p.city, p.provider_plant_id,
-              lr.ts, lr.grid_status, lr.work_mode
+              lr.ts, lr.grid_status, lr.work_mode, lr.raw
        FROM monitor.plants p
        LEFT JOIN LATERAL (
-         SELECT ts, grid_status, work_mode
+         SELECT ts, grid_status, work_mode, raw
          FROM monitor.readings r
          WHERE r.plant_id = p.id
          ORDER BY r.ts DESC
@@ -1417,7 +1518,7 @@ export async function runCollector(options: {
               gridVoltageV: null,
               gridStatus: row.grid_status ?? "unknown",
               workMode: row.work_mode ?? "unknown",
-              raw: {},
+              raw: row.raw,
             }
           : null,
       });
@@ -1450,19 +1551,20 @@ export async function runCollector(options: {
       plantsByCity,
       openRegionalAlerts,
       now,
+      params: paramsByTenant.get(tenantId) ?? {},
     });
 
     for (const action of regEval.toOpen) {
       const ins = await db.query<{ id: string }>(
         `INSERT INTO monitor.alerts (tenant_id, plant_id, type, severity, status, data)
          VALUES ($1, NULL, 'regional_outage', $2, 'aberto', $3)
-         RETURNING id`,
+         ON CONFLICT DO NOTHING RETURNING id`,
         [tenantId, action.severity, JSON.stringify(action.data)]
       );
       const alertId = ins.rows[0]?.id;
       if (alertId) {
         summary.alertsOpened += 1;
-        await dispatchAlertNotifications({
+        if (policy.sendNotifications) await dispatchAlertNotifications({
           db,
           alertId,
           tenantId,
@@ -1477,12 +1579,13 @@ export async function runCollector(options: {
 
     for (const action of regEval.toResolve) {
       if (!action.alertId) continue;
-      await db.query(
-        `UPDATE monitor.alerts SET status = 'resolvido', resolved_at = $2 WHERE id = $1`,
+      const resolved = await db.query(
+        `UPDATE monitor.alerts SET status = 'resolvido', resolved_at = $2 WHERE id = $1 AND status <> 'resolvido' RETURNING id`,
         [action.alertId, now.toISOString()]
       );
+      if (!resolved.rowCount) continue;
       summary.alertsResolved += 1;
-      await dispatchAlertNotifications({
+      if (policy.sendNotifications && action.notifyRecovery) await dispatchAlertNotifications({
         db,
         alertId: action.alertId,
         tenantId,

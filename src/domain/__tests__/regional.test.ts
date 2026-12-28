@@ -25,7 +25,7 @@ function reading(
 describe("evaluateRegional — queda regional", () => {
   const now = new Date("2026-12-09T15:00:00-03:00");
 
-  it("opens alta team_only alert when >= 3 plants in the same city are offline/backup within 15 min", () => {
+  it("opens alta team_only alert when >= 3 distinct plants in the same city have explicit grid outage evidence within 15 min", () => {
     const res = evaluateRegional({
       now,
       plantsByCity: {
@@ -44,15 +44,15 @@ describe("evaluateRegional — queda regional", () => {
             plantName: "Usina 2",
             latestReading: reading(
               new Date("2026-12-09T14:50:00-03:00"),
-              "offline",
-              "unknown"
+              "backup",
+              "off"
             ),
           },
           {
             plantId: "p3",
             plantName: "Usina 3",
             latestReading: reading(
-              new Date("2026-12-09T14:48:00-03:00"),
+              new Date("2026-12-09T14:52:00-03:00"),
               "backup",
               "off"
             ),

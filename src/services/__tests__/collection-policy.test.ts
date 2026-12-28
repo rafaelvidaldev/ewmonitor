@@ -35,3 +35,18 @@ describe("collection reliability", () => {
     expect(inspectReadingCoverage([], ["a"], now, 30*60_000).missingCount).toBe(1);
   });
 });
+
+describe("manual collection safety and provenance",()=>{
+  it("manual force cannot bypass cadence for a successful account",()=>{
+    expect(shouldCollectAccount({provider:"foxess",plantCount:2,now,lastAttempt:now,lastOk:now,status:"ok",force:true})).toBe(false);
+  });
+  it("distinguishes fresh received data from verified measurement",()=>{
+    const result=inspectReadingCoverage([
+      {...reading("a"),raw:{_ew_timestamp_source:"measurement"}},
+      {...reading("a"),raw:{_ew_timestamp_source:"received"}},
+      {...reading("b"),raw:{_ew_timestamp_source:"received"}},
+      reading("c"),
+    ],["a","b","c"],now,30*60_000);
+    expect(result).toMatchObject({freshCount:3,measuredFreshCount:1,receivedOnlyFreshCount:1,unverifiedFreshCount:1});
+  });
+});
