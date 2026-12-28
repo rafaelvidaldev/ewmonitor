@@ -43,6 +43,12 @@ const PAGE_ROTATE_MS = 12_000;
 const AUTO_REFRESH_MS = 60_000;
 
 function getTvStatus(p: TvPlantRow) {
+  const ts = p.last_ts ? new Date(p.last_ts).getTime() : NaN;
+  if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || Date.now() - ts >= 10 * 60_000) {
+    return { key: "offline", label: Number.isFinite(ts) ? "DESATUALIZADO" : "SEM DADOS",
+      sub: "Sem leitura recente", cardBorder: "border-white/[0.06] bg-[#0B1120]/75 backdrop-blur-md opacity-80",
+      dot: "bg-slate-500", badge: "bg-slate-800 text-slate-400", priority: 3 };
+  }
   if (p.work_mode === "backup" || p.grid_status === "off") {
     return {
       key: "backup",
@@ -141,7 +147,7 @@ export function TvDashboard({
       if (pa !== pb) return pa - pb;
       return Number(b.pv_w ?? -1) - Number(a.pv_w ?? -1);
     });
-  }, [plants]);
+  }, [plants, clock]);
 
   const totalPages = Math.max(1, Math.ceil(sortedPlants.length / PAGE_SIZE));
 
@@ -179,7 +185,7 @@ export function TvDashboard({
       else offline += 1;
 
       const pv = Number(p.pv_w ?? 0);
-      if (Number.isFinite(pv) && pv > 0) {
+      if (st !== "offline" && Number.isFinite(pv) && pv > 0) {
         totalPvW += pv;
         generating += 1;
         if (pv > maxPvW) maxPvW = pv;
@@ -211,7 +217,7 @@ export function TvDashboard({
       criticalPlants,
       openAlertsCount: openAlerts.length,
     };
-  }, [plants, sortedPlants, alerts]);
+  }, [plants, sortedPlants, alerts, clock]);
 
   const onlinePct =
     stats.total > 0 ? Math.round((stats.online / stats.total) * 100) : 0;
@@ -398,7 +404,7 @@ export function TvDashboard({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {visiblePlants.map((p) => {
             const st = getTvStatus(p);
-            const pvW = Number(p.pv_w ?? 0);
+            const pvW = st.key === "offline" ? 0 : Number(p.pv_w ?? 0);
             const pvKw = pvW / 1000;
             const barPct =
               pvW > 0 ? Math.max(6, Math.round((pvW / stats.maxPvW) * 100)) : 0;
@@ -430,9 +436,9 @@ export function TvDashboard({
                 <div className="space-y-2 tabular-nums">
                   <div className="flex items-baseline justify-between">
                     <span className="text-3xl font-extrabold text-sky-300">
-                      {pvW > 0 ? `${pvKw.toFixed(2)} kW` : "0.00 kW"}
+                      {st.key === "offline" || p.pv_w === null ? "—" : `${pvKw.toFixed(2)} kW`}
                     </span>
-                    {p.battery_soc && (
+                    {st.key !== "offline" && p.battery_soc && (
                       <span className="text-sm font-bold text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-lg">
                         🔋 {Math.round(Number(p.battery_soc))}%
                       </span>

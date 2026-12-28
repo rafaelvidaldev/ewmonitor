@@ -115,7 +115,10 @@ describe("FroniusAdapter (Solar.web Query API)", () => {
     expect(devices[0].kind).toBe("inverter");
     expect(devices[1].kind).toBe("battery");
 
-    const readings = await adapter.fetchReadings(plants);
+    const onReading = vi.fn();
+    const readings = await adapter.fetchReadings(plants, onReading);
+    expect(onReading).toHaveBeenCalledTimes(1);
+    expect(onReading).toHaveBeenCalledWith(readings[0]);
     expect(readings[0]).toMatchObject({
       providerPlantId: "pv-uuid-1",
       pvW: 4800,

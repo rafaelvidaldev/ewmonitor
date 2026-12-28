@@ -201,7 +201,7 @@ export function mapFroniusFlowToReading(
 
   const { gridStatus, workMode } = mapFroniusStatus(flow);
   const parsedTs = flow.data?.logDateTime ? new Date(flow.data.logDateTime) : now;
-  const ts = Number.isNaN(parsedTs.getTime()) ? now : parsedTs;
+  const ts = parsedTs;
 
   return {
     providerPlantId: pvSystemId,

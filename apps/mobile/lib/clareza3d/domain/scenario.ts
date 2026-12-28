@@ -18,7 +18,8 @@ export function deriveSystemKind(snapshot: PlantSnapshot): SystemKind {
  * Pure deterministic scenario classifier (INSTRUCOES.md §8.3).
  */
 export function deriveScenario(s: PlantSnapshot, now: Date): Scenario {
-  if (now.getTime() - s.lastUpdate.getTime() > OFFLINE_TIMEOUT_MS) {
+  const age = now.getTime() - s.lastUpdate.getTime();
+  if (s.communicationOffline || !Number.isFinite(age) || s.lastUpdate.getTime() <= 0 || age < -5 * 60_000 || age >= OFFLINE_TIMEOUT_MS) {
     return "offline";
   }
   if (s.inverterFault) return "falha";

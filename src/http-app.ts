@@ -65,6 +65,7 @@ function sendJson(
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
     "content-length": Buffer.byteLength(payload),
   });
   res.end(payload);
@@ -354,7 +355,7 @@ export async function handleRequest(
         if (url.pathname === "/api/jobs/collect") {
           const force = url.searchParams.get("force") === "1";
           const summary = await runCollectorWithLock({ db: pool, force });
-          sendJson(res, 200, summary, origin);
+          sendJson(res, summary.accountsFailed > 0 ? 503 : 200, summary, origin);
           return;
         }
 
@@ -421,8 +422,10 @@ export async function handleRequest(
                     lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
                     lr.battery_soc, lr.grid_voltage_v, lr.grid_status, lr.work_mode,
                     COALESCE(
-                      NULLIF(lr.raw->'station'->'dataItemMap'->>'day_power', '')::numeric,
-                      NULLIF(lr.raw->'dataItemMap'->>'day_power', '')::numeric,
+                      CASE WHEN (lr.ts AT TIME ZONE p.timezone)::date = (now() AT TIME ZONE p.timezone)::date
+                        THEN NULLIF(lr.raw->'station'->'dataItemMap'->>'day_power', '')::numeric END,
+                      CASE WHEN (lr.ts AT TIME ZONE p.timezone)::date = (now() AT TIME ZONE p.timezone)::date
+                        THEN NULLIF(lr.raw->'dataItemMap'->>'day_power', '')::numeric END,
                       ed.generated_kwh
                     ) AS today_kwh,
                     COALESCE(
@@ -456,6 +459,26 @@ export async function handleRequest(
           return r.rows;
         });
         sendJson(res, 200, { plants }, origin);
+        return;
+      }
+
+      // Lightweight read-only polling for a single authorized plant. Never invokes manufacturer APIs.
+      const liveMatch = /^\/api\/plants\/([0-9a-f-]{36})\/live$/i.exec(url.pathname);
+      if (method === "GET" && liveMatch) {
+        const live = await withUserRls(auth.userId, async (client) => {
+          const result = await client.query(
+            `SELECT p.id, lr.ts AS last_ts, lr.pv_w, lr.load_w, lr.grid_w, lr.battery_w,
+                    lr.battery_soc, lr.grid_status, lr.work_mode
+             FROM monitor.plants p
+             LEFT JOIN LATERAL (
+               SELECT ts, pv_w, load_w, grid_w, battery_w, battery_soc, grid_status, work_mode
+               FROM monitor.readings WHERE plant_id = p.id ORDER BY ts DESC LIMIT 1
+             ) lr ON true
+             WHERE p.id = $1 AND p.active = true`, [liveMatch[1]]
+          );
+          return result.rows[0] ?? null;
+        });
+        sendJson(res, live ? 200 : 404, live ? { plant: live } : { error: "Usina não encontrada." }, origin);
         return;
       }
 

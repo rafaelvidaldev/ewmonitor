@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { AppState } from "react-native";
 import { mobileFetch } from "./api";
 
 export interface MobilePlant {
@@ -34,6 +35,8 @@ interface PlantContextValue {
   setSelectedIdx: (idx: number) => void;
   loading: boolean;
   reloadPlants: () => Promise<void>;
+  reloadLivePlant: (id: string) => Promise<void>;
+  refreshError: string | null;
 }
 
 const PlantContext = createContext<PlantContextValue>({
@@ -43,31 +46,78 @@ const PlantContext = createContext<PlantContextValue>({
   setSelectedIdx: () => {},
   loading: false,
   reloadPlants: async () => {},
+  reloadLivePlant: async () => {},
+  refreshError: null,
 });
 
 export function PlantProvider({ children }: { children: React.ReactNode }) {
   const [plants, setPlants] = useState<MobilePlant[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const listInFlight = useRef<Promise<void> | null>(null);
+  const liveInFlight = useRef(new Map<string, Promise<void>>());
+  const isOlder = (incoming: string | null, current: string | null) =>
+    incoming !== null && current !== null && new Date(incoming).getTime() < new Date(current).getTime();
 
-  const reloadPlants = useCallback(async () => {
-    try {
-      const res = await mobileFetch<{ plants: MobilePlant[] }>("/api/plants");
-      setPlants(res.plants);
-      setSelectedIdx((prev) =>
-        res.plants.length > 0 && prev >= res.plants.length ? 0 : prev
-      );
-    } catch {
-      // handled gracefully by screens
-    } finally {
-      setLoading(false);
-    }
+  const reloadPlants = useCallback(() => {
+    if (listInFlight.current) return listInFlight.current;
+    const task = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await mobileFetch<{ plants: MobilePlant[] }>("/api/plants", { signal: controller.signal });
+        setPlants((prev) => res.plants.map((p) => {
+          const old = prev.find((x) => x.id === p.id);
+          return old && isOlder(p.last_ts, old.last_ts) ? old : p;
+        }));
+        setSelectedIdx((prev) => res.plants.length > 0 && prev >= res.plants.length ? 0 : prev);
+        setRefreshError(null);
+      } catch {
+        setRefreshError("Não foi possível atualizar. Exibindo a última leitura disponível.");
+      } finally {
+        clearTimeout(timer);
+        setLoading(false);
+        listInFlight.current = null;
+      }
+    })();
+    listInFlight.current = task;
+    return task;
+  }, []);
+
+  const reloadLivePlant = useCallback((id: string) => {
+    const pending = liveInFlight.current.get(id);
+    if (pending) return pending;
+    const task = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12_000);
+      try {
+        const res = await mobileFetch<{ plant: Pick<MobilePlant, "id" | "last_ts" | "pv_w" | "load_w" | "grid_w" | "battery_w" | "battery_soc" | "grid_status" | "work_mode"> }>(
+          `/api/plants/${id}/live`, { signal: controller.signal }
+        );
+        setPlants((prev) => prev.map((p) => p.id !== id || isOlder(res.plant.last_ts, p.last_ts)
+          ? p : { ...p, ...res.plant }));
+        setRefreshError(null);
+      } catch {
+        setRefreshError("Não foi possível atualizar. Exibindo a última leitura disponível.");
+      } finally {
+        clearTimeout(timer);
+        liveInFlight.current.delete(id);
+      }
+    })();
+    liveInFlight.current.set(id, task);
+    return task;
   }, []);
 
   useEffect(() => {
     void reloadPlants();
-    const timer = setInterval(() => void reloadPlants(), 30_000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      if (AppState.currentState === "active") void reloadPlants();
+    }, 30_000);
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") void reloadPlants();
+    });
+    return () => { clearInterval(timer); sub.remove(); };
   }, [reloadPlants]);
 
   const selectedPlant = plants[selectedIdx] ?? null;
@@ -81,6 +131,8 @@ export function PlantProvider({ children }: { children: React.ReactNode }) {
         setSelectedIdx,
         loading,
         reloadPlants,
+        reloadLivePlant,
+        refreshError,
       }}
     >
       {children}

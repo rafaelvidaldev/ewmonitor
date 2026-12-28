@@ -32,12 +32,25 @@ export async function fetchWithTimeout(
     controller.abort(new Error(`Request timeout after ${timeoutMs}ms`));
   }, timeoutMs);
 
+  // Keep the deadline through the response body, not just the HTTP headers.
+  // The provider APIs return small JSON payloads; buffer before releasing the timer.
+  let onAbort: (() => void) | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(controller.signal.reason ?? new Error("Request aborted"));
+    if (controller.signal.aborted) onAbort();
+    else controller.signal.addEventListener("abort", onAbort, { once: true });
+  });
   try {
-    return await fetchImpl(input, {
-      ...init,
-      signal: controller.signal,
-    });
+    return await Promise.race([deadline, (async () => {
+      const response = await fetchImpl(input, { ...init, signal: controller.signal });
+      if (response.body === null) return response;
+      const bytes = await response.arrayBuffer();
+      return new Response(bytes, {
+        status: response.status, statusText: response.statusText, headers: response.headers,
+      });
+    })()]);
   } finally {
+    if (onAbort) controller.signal.removeEventListener("abort", onAbort);
     clearTimeout(timer);
     if (externalSignal) {
       externalSignal.removeEventListener("abort", onExternalAbort);

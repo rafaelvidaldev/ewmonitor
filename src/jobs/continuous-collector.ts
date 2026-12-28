@@ -1,31 +1,51 @@
-import { pool } from "../db.js";
+import { config as loadDotenv } from "dotenv";
+import { Pool } from "pg";
 import { runCollectorWithLock } from "../services/collect-lock.js";
 
-const INTERVAL_MS = Number(process.env.COLLECT_INTERVAL_MS ?? 5 * 60_000);
+loadDotenv({ path: ".env.local", quiet: true });
+loadDotenv({ quiet: true });
+
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error("DATABASE_URL não configurada.");
+const pool = new Pool({ connectionString, max: 12, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000, query_timeout: 25_000 });
+pool.on("error", (err) => console.error("[collector] pg pool error:", err.message));
+
+const configured = Number(process.env.COLLECT_INTERVAL_MS ?? 30_000);
+const intervalMs = Number.isFinite(configured) && configured >= 10_000
+  ? Math.min(configured, 300_000) : 30_000;
+
+let stopping = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let active: Promise<void> | undefined;
 
 async function tick(): Promise<void> {
   try {
     const summary = await runCollectorWithLock({ db: pool, force: false });
-    console.log(
-      `[collector ${new Date().toISOString()}] durationMs=${summary.durationMs} accounts=${summary.accountsProcessed} skipped=${Boolean(summary.skippedBecauseRunning)} readings=${summary.readingsUpserted} invReadings=${summary.inverterReadingsUpserted} alertsOpened=${summary.alertsOpened}`
-    );
+    const message = `[collector ${new Date().toISOString()}] durationMs=${summary.durationMs} accounts=${summary.accountsProcessed} failed=${summary.accountsFailed} cadenceSkipped=${summary.accountsSkippedByCadence} lockSkipped=${Boolean(summary.skippedBecauseRunning)} readings=${summary.readingsUpserted}`;
+    if (summary.accountsFailed > 0) console.error(message);
+    else console.log(message);
   } catch (err) {
     console.error("[collector] tick error:", err);
   }
 }
 
-console.log(
-  `Starting continuous collector daemon (interval=${Math.round(
-    INTERVAL_MS / 1000
-  )}s)...`
-);
-void tick();
-const timer = setInterval(() => void tick(), INTERVAL_MS);
+function schedule() {
+  if (stopping) return;
+  active = tick().finally(() => {
+    active = undefined;
+    if (!stopping) timer = setTimeout(schedule, intervalMs);
+  });
+}
 
-const shutdown = async () => {
-  clearInterval(timer);
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  if (timer) clearTimeout(timer);
+  if (active) await active;
   await pool.end();
-  process.exit(0);
-};
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+}
+
+console.log(`Starting continuous collector daemon (eligibility check=${Math.round(intervalMs / 1000)}s; manufacturer cadence preserved)...`);
+process.once("SIGINT", () => void shutdown().catch(console.error));
+process.once("SIGTERM", () => void shutdown().catch(console.error));
+schedule();

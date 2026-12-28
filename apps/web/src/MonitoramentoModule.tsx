@@ -128,7 +128,7 @@ function formatKw(watts: string | number | null | undefined): string {
 }
 
 function formatRelativeTime(iso: string | null): string {
-  if (!iso) return "sem leitura";
+  if (!iso || !Number.isFinite(new Date(iso).getTime())) return "sem leitura";
   const diffMin = Math.max(
     0,
     Math.round((Date.now() - new Date(iso).getTime()) / 60_000)
@@ -140,7 +140,15 @@ function formatRelativeTime(iso: string | null): string {
   return `há ${Math.floor(hours / 24)}d`;
 }
 
-function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status">) {
+function getPlantStatusMeta(p: Pick<PlantRow, "work_mode" | "grid_status" | "last_ts">) {
+  const ts = p.last_ts ? new Date(p.last_ts).getTime() : NaN;
+  if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || Date.now() - ts >= 10 * 60_000) {
+    return {
+      key: "offline", label: p.last_ts && Number.isFinite(ts) ? "Desatualizado" : "Sem dados",
+      sublabel: p.last_ts && Number.isFinite(ts) ? `Última leitura ${formatRelativeTime(p.last_ts)}` : "Nenhuma leitura válida",
+      dotClass: "bg-slate-500", badgeClass: "bg-slate-800/90 text-slate-300 ring-1 ring-white/10", priority: 3,
+    };
+  }
   if (p.work_mode === "backup" || p.grid_status === "off") {
     return {
       key: "backup",
@@ -355,7 +363,7 @@ export function MonitoramentoModule() {
     const triggerAutoCollect = async () => {
       if (cancelled || collecting) return;
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 290_000);
       try {
         setCollecting(true);
         const res = await apiFetch<{
@@ -473,7 +481,7 @@ export function MonitoramentoModule() {
     setCollecting(true);
     setStatusMessage("Coletando leituras ao vivo dos fabricantes...");
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 290_000);
     try {
       const res = await apiFetch<{
         durationMs?: number;
@@ -665,7 +673,7 @@ export function MonitoramentoModule() {
       }
 
       const pv = Number(p.pv_w ?? 0);
-      if (Number.isFinite(pv) && pv > 0) {
+      if (st !== "offline" && st !== "none" && Number.isFinite(pv) && pv > 0) {
         totalPvW += pv;
         generatingCount += 1;
         if (pv > maxPvW) maxPvW = pv;
@@ -693,7 +701,7 @@ export function MonitoramentoModule() {
       openAlertsCount: openAlerts.length,
       highAlertsCount: highAlerts.length,
     };
-  }, [plants, alerts]);
+  }, [plants, alerts, clockNow]);
 
   const filteredPlants = useMemo(() => {
     const list = plants.filter((p) => {
@@ -743,7 +751,7 @@ export function MonitoramentoModule() {
       }
       return Number(b.pv_w ?? -1) - Number(a.pv_w ?? -1);
     });
-  }, [plants, plantSearch, brandFilter, statusFilter, sortBy]);
+  }, [plants, plantSearch, brandFilter, statusFilter, sortBy, clockNow]);
 
   const filteredAlerts = useMemo(() => {
     return alerts.filter(
@@ -891,7 +899,7 @@ export function MonitoramentoModule() {
                 setAutoCollectEnabled(next);
                 localStorage.setItem("ew_auto_collect", next ? "1" : "0");
               }}
-              title="Coleta automática a cada 5 minutos enquanto o painel estiver aberto"
+              title="Coleta auxiliar enquanto o painel estiver aberto; respeita a cadência do fabricante"
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition ${
                 autoCollectEnabled
                   ? "bg-emerald-500/12 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
@@ -911,7 +919,7 @@ export function MonitoramentoModule() {
               const ts = health?.lastCollectionAt
                 ? new Date(health.lastCollectionAt).getTime()
                 : null;
-              if (ts === null) return null;
+              if (ts === null || !Number.isFinite(ts)) return <span className="text-xs text-amber-300">Sem coleta confirmada</span>;
               const ageMin = Math.max(0, Math.round((clockNow - ts) / 60_000));
               const level = ageMin <= 10 ? "ok" : ageMin <= 20 ? "warn" : "bad";
               const cls =
@@ -1310,7 +1318,7 @@ export function MonitoramentoModule() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3.5">
                 {filteredPlants.map((p) => {
                   const st = getPlantStatusMeta(p);
-                  const pvNum = Number(p.pv_w ?? 0);
+                  const pvNum = st.key === "offline" ? 0 : Number(p.pv_w ?? 0);
                   const pvPct =
                     pvNum > 0
                       ? Math.max(4, Math.round((pvNum / kpis.maxPvW) * 100))
@@ -1379,7 +1387,7 @@ export function MonitoramentoModule() {
                               pvNum > 0 ? "text-sky-300" : "text-slate-500"
                             }`}
                           >
-                            {formatKw(p.pv_w)}
+                            {st.key === "offline" ? "—" : formatKw(p.pv_w)}
                           </span>
                         </div>
                         <div className="rounded-xl bg-[#070B14]/70 px-3 py-2">
@@ -1421,7 +1429,7 @@ export function MonitoramentoModule() {
                                   : "Sem alertas"}
                               </span>
                             )}
-                            {p.battery_soc && (
+                            {st.key !== "offline" && p.battery_soc && (
                               <span className="text-sky-300">
                                 🔋 {Math.round(Number(p.battery_soc))}%
                               </span>
@@ -1459,7 +1467,7 @@ export function MonitoramentoModule() {
                   <tbody className="divide-y divide-white/[0.05]">
                     {filteredPlants.map((p) => {
                       const st = getPlantStatusMeta(p);
-                      const pvNum = Number(p.pv_w ?? 0);
+                      const pvNum = st.key === "offline" ? 0 : Number(p.pv_w ?? 0);
                       const pvPct =
                         pvNum > 0
                           ? Math.max(4, Math.round((pvNum / kpis.maxPvW) * 100))
@@ -1535,7 +1543,7 @@ export function MonitoramentoModule() {
                                   pvNum > 0 ? "text-sky-300" : "text-slate-500"
                                 }`}
                               >
-                                {formatKw(p.pv_w)}
+                                {st.key === "offline" ? "—" : formatKw(p.pv_w)}
                               </span>
                               <div className="hidden sm:block w-24 h-1.5 rounded-full bg-slate-800/90 overflow-hidden">
                                 <div
@@ -1562,11 +1570,11 @@ export function MonitoramentoModule() {
                           <td className="py-3 px-4 tabular-nums text-xs text-slate-300">
                             <div className="flex items-center gap-3">
                               <span>
-                                {p.grid_voltage_v
+                                {st.key !== "offline" && p.grid_voltage_v
                                   ? `${Number(p.grid_voltage_v).toFixed(0)} V`
                                   : "—"}
                               </span>
-                              {p.battery_soc && (
+                              {st.key !== "offline" && p.battery_soc && (
                                 <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-300 font-medium">
                                   🔋 {Math.round(Number(p.battery_soc))}%
                                 </span>

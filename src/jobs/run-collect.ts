@@ -26,6 +26,10 @@ async function main(): Promise<void> {
   try {
     const summary = await runCollectorWithLock({ db: pool, force });
     console.log("Collector finished:", JSON.stringify(summary, null, 2));
+    if (summary.accountsFailed > 0) {
+      console.error(`Collector incomplete: ${summary.accountsFailed} account(s) failed or returned incomplete telemetry.`);
+      process.exitCode = 1;
+    }
   } finally {
     await pool.end();
   }

@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  AppState,
   Linking,
   Modal,
   Pressable,
@@ -33,6 +34,7 @@ import { KpiGrid, type KpiItem } from "../components/KpiGrid";
 import { NowCard } from "../components/NowCard";
 import { StatusBanner } from "../components/StatusBanner";
 import { TopBar } from "../components/TopBar";
+import { readingFreshness } from "../domain/freshness";
 import { adaptApiPlantToSnapshot, normalizeGridKwByProvider } from "../domain/adapters";
 import {
   deriveScenario,
@@ -103,9 +105,31 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     setSelectedIdx,
     loading,
     reloadPlants,
+    reloadLivePlant,
+    refreshError,
   } = useSelectedPlant();
 
   const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => new Date());
+  const [liveUntil, setLiveUntil] = useState(0);
+  const selectedPlantId = selectedPlant?.id;
+  const detailSeq = useRef(0);
+  const liveActive = liveUntil > now.getTime();
+  useEffect(() => {
+    if (!isFocused) return;
+    setNow(new Date());
+    const timer = setInterval(() => setNow(new Date()), 5000);
+    return () => clearInterval(timer);
+  }, [isFocused]);
+  useEffect(() => {
+    if (!liveActive || !isFocused || !selectedPlantId) return;
+    const refresh = () => {
+      if (AppState.currentState === "active" && Date.now() < liveUntil) void reloadLivePlant(selectedPlantId);
+    };
+    refresh();
+    const timer = setInterval(refresh, 10_000);
+    return () => clearInterval(timer);
+  }, [liveActive, liveUntil, isFocused, selectedPlantId, reloadLivePlant]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [expanded3D, setExpanded3D] = useState(false);
   const [liveWeather, setLiveWeather] = useState<{
@@ -117,7 +141,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   >([]);
 
   const loadDetail = useCallback(async () => {
-    if (!selectedPlant) {
+    const seq = ++detailSeq.current;
+    if (!selectedPlantId) {
       setDayReadings([]);
       return;
     }
@@ -129,16 +154,17 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           load_w: string | null;
           grid_w: string | null;
         }>;
-      }>(`/api/plants/${selectedPlant.id}?range=day`);
-      setDayReadings(res.readings ?? []);
+      }>(`/api/plants/${selectedPlantId}?range=day`);
+      if (seq === detailSeq.current) setDayReadings(res.readings ?? []);
     } catch {
       // handled gracefully
     }
-  }, [selectedPlant]);
+  }, [selectedPlantId, selectedPlant?.last_ts]);
 
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
+  useEffect(() => { setDayReadings([]); return () => { detailSeq.current++; }; }, [selectedPlantId]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -146,7 +172,7 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
     setRefreshing(false);
   }, [reloadPlants, loadDetail]);
 
-  const now = useMemo(() => new Date(), [selectedPlant?.last_ts, refreshing]);
+
 
   const snapshot = useMemo(() => {
     if (!selectedPlant) return null;
@@ -195,7 +221,8 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
         ? mapWmoToWeather(liveWeather.wmoCode)
         : fallbackWeather(time);
     const sunriseLabel = getSunriseLabel(snapshot.lat, snapshot.lon, now);
-    const scenario = deriveScenario(snapshot, now);
+    const ageState = readingFreshness(selectedPlant?.last_ts, now.getTime()).state;
+    const scenario = ageState !== "fresh" ? "offline" : deriveScenario(snapshot, now);
     const copy = buildScenarioCopy(scenario, snapshot, { now, sunriseLabel });
     const sceneProps = {
       ...buildSceneProps(snapshot, weather, time, now),
@@ -337,23 +364,24 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
   }
 
   const cityKwpLine = `${snapshot.city} · ${formatPtBrNumber(snapshot.kwp, 1)} kWp`;
+  const freshness = readingFreshness(selectedPlant.last_ts, now.getTime());
   const isOffline = computed.scenario === "offline";
   const isFault = computed.scenario === "falha";
   const isIslandMode =
     computed.scenario === "queda" || computed.scenario === "backup";
 
   const statusLabel = isOffline
-    ? "Sem sinal"
+    ? freshness.state === "missing" ? "Sem dados" : freshness.state === "stale" ? "Desatualizado" : "Sem sinal"
     : isFault
       ? "Falha"
       : isIslandMode
         ? "Na bateria"
-        : "Online";
+        : freshness.state === "stale" ? "Desatualizado" : "Online";
   const statusDotColor = isOffline || isFault
     ? "#E5484D"
     : isIslandMode
       ? "#F59E0B"
-      : "#19B37A";
+      : freshness.state === "stale" ? "#F59E0B" : "#19B37A";
 
   const weatherCondition = weatherLabelPtBr(computed.weather, computed.time);
   const weatherText =
@@ -401,6 +429,22 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           />
         }
       >
+        <Card>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: freshness.state === "fresh" ? palette.text : "#C77C00", fontFamily: FONTS.bold, fontSize: 13 }}>{freshness.text}</Text>
+              <Text style={{ color: palette.text, fontSize: 11, marginTop: 4 }}>
+                {refreshError ?? (liveActive ? "Consultando novos dados a cada 10 s. Depende do fabricante." : "Dados fornecidos pelo fabricante; não é uma leitura instantânea.")}
+              </Text>
+            </View>
+            <Pressable accessibilityRole="button" onPress={() => setLiveUntil(liveActive ? 0 : Date.now() + 60_000)}
+              style={{ padding: 10, borderRadius: 12, borderWidth: 1, borderColor: palette.line }}>
+              <Text style={{ color: palette.text, fontFamily: FONTS.bold, fontSize: 12 }}>
+                {liveActive ? `Parar (${Math.ceil((liveUntil - now.getTime()) / 1000)}s)` : "Acompanhar ao vivo"}
+              </Text>
+            </Pressable>
+          </View>
+        </Card>
         {/* Architectural 3D Stage Card matching visual reference */}
         <View
           style={[
@@ -516,7 +560,11 @@ export function Home3DScreen({ isFocused = true }: { isFocused?: boolean }) {
           </Card>
         )}
 
-        <NowCard snapshot={snapshot} nowSentence={computed.copy.nowSentence} />
+        {isOffline || freshness.state === "stale" ? (
+          <Card><Text style={{ color: palette.text, fontFamily: FONTS.bold }}>Sem dados atuais</Text>
+            <Text style={{ color: palette.text, marginTop: 4 }}>{freshness.text}. Os valores instantâneos não são exibidos até chegar uma nova leitura.</Text>
+          </Card>
+        ) : <NowCard snapshot={snapshot} nowSentence={computed.copy.nowSentence} />}
 
         <DayChartCard
           mode="hero"
