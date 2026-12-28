@@ -1,0 +1,32 @@
+name: Aplicar migração Grid Zero
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/grid-zero-migration.yml'
+      - 'db/migrate-grid-zero.cjs'
+      - 'db/migrations/0009_monitor_plant_export_mode.sql'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ewmonitor-schema-migration
+  cancel-in-progress: false
+jobs:
+  grid-zero:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Testar segurança da migração
+        run: node --test db/tests/grid-zero-migration.test.cjs
+      - name: Aplicar e verificar migração 0009 no banco do coletor
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: node db/migrate-grid-zero.cjs
