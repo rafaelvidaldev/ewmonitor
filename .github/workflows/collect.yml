@@ -53,6 +53,14 @@ jobs:
             npm run job:collect
           fi
 
+      - name: Verificar cobertura real das leituras (somente leitura)
+        if: ${{ !cancelled() }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          node --test db/tests/collector-health.test.cjs
+          node db/collector-health.cjs
+
   purge:
     name: Expurgar leituras > 90 dias (diário)
     if: github.event.schedule == '0 3 * * *'
