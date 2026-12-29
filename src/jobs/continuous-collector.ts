@@ -43,7 +43,11 @@ async function main(){
               console.log(JSON.stringify({event:"collector-account",provider:account.provider,durationMs:summary.durationMs,processed:summary.accountsProcessed,failed:summary.accountsFailed,readings:summary.readingsUpserted}));
               return summary;
             },
-            watchdog:()=>runCollector({db:lease.db,fetchImpl:lease.fetchImpl,signal:lease.signal,watchdogOnly:true,force:false}),
+            watchdog:async()=> {
+              const summary=await runCollector({db:lease.db,fetchImpl:lease.fetchImpl,signal:lease.signal,watchdogOnly:true,force:false});
+              console.log(JSON.stringify({event:"collector-watchdog",durationMs:summary.durationMs,phaseTimings:summary.phaseTimings,opened:summary.alertsOpened,resolved:summary.alertsResolved,notificationFailures:summary.watchdogNotificationFailures??0}));
+              return summary;
+            },
             onStats:value=>{stats=value;void publish();},
             onError:(error,kind)=>console.error(`[collector] ${kind}:`,error instanceof Error ? error.message : String(error))
           });

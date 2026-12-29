@@ -14,6 +14,8 @@ import {
   type SiblingInverterSnapshot,
 } from "../domain/diagnostics/string-health.js";
 import type {
+  AlertOpenAction,
+  AlertResolveAction,
   MpptReading,
   NormalizedDailyEnergy,
   NormalizedInverterReading,
@@ -67,6 +69,8 @@ export interface CollectSummary {
   alertsResolved: number;
   errors: Array<{ accountId: string; message: string }>;
   accountTimings: AccountTiming[];
+  phaseTimings?: { acquisitionMs: number; watchdogMs: number };
+  watchdogNotificationFailures?: number;
 }
 
 interface PlantDbRow {
@@ -1058,7 +1062,10 @@ async function collectAccount(options: {
       }
     }
 
-    // 3. Evaluate per-plant alerts + deterministic MPPT/string diagnostics
+    // 3. Evaluate at the end of acquisition; timestamps received during this
+    // cycle must not be mistaken for future samples relative to its start.
+    const alertNow = explicitNow ? now : new Date();
+    // Evaluate per-plant alerts + deterministic MPPT/string diagnostics
     for (const p of (alertPolicy.generate ? plantsRes.rows : [])) {
       const recentReadings = recentByPlant.get(p.id) ?? [];
       const openAlerts = openAlertsByPlant.get(p.id) ?? [];
@@ -1077,7 +1084,7 @@ async function collectAccount(options: {
         plant: plantCtx,
         recentReadings,
         openAlerts,
-        now,
+        now: alertNow,
         params: tenantParams,
         monitoringSince: p.created_at ? new Date(p.created_at) : null,
       });
@@ -1111,7 +1118,7 @@ async function collectAccount(options: {
               mpptConfigs: configsByDevice.get(inv.id),
               siblingInverters: siblingSnapshots,
               openAlerts,
-              now,
+              now: alertNow,
               params: tenantParams,
             });
             evalRes.toOpen.push(...diagRes.toOpen);
@@ -1146,7 +1153,7 @@ async function collectAccount(options: {
             timeZone: p.timezone,
             action,
             severity: action.severity,
-            now,
+            now: alertNow,
             fetchImpl,
           });
         }
@@ -1158,7 +1165,7 @@ async function collectAccount(options: {
           `UPDATE monitor.alerts
            SET status = 'resolvido', resolved_at = $2
            WHERE id = $1 AND status <> 'resolvido' RETURNING id`,
-          [action.alertId, now.toISOString()]
+          [action.alertId, alertNow.toISOString()]
         );
         if (!resolved.rowCount) continue;
         alertsResolved += 1;
@@ -1173,7 +1180,7 @@ async function collectAccount(options: {
             timeZone: p.timezone,
             action,
             severity: "info",
-            now,
+            now: alertNow,
             fetchImpl,
           });
         }
@@ -1287,63 +1294,112 @@ async function collectAccount(options: {
   }
 }
 
-async function runCommunicationWatchdog(options: {
-  db: Pool; tenantId: string; now: Date; fetchImpl?: FetchLike;
+/** Evaluate actual normalized readings, not just their status flags. The
+ * latest timestamp is bounded by the DB clock (or an injected test clock).
+ * Persist communication incidents in batches under the same write fence. */
+export async function runCommunicationWatchdog(options: {
+  db: Pool; tenantId: string; now?: Date; fetchImpl?: FetchLike;
   policy: ReturnType<typeof resolveAlertDeliveryPolicy>;
-  params: PartialAlertRuleParams; summary: CollectSummary;
+  params: PartialAlertRuleParams; summary: Pick<CollectSummary, "alertsOpened" | "alertsResolved" | "watchdogNotificationFailures">;
 }): Promise<void> {
-  const { db, tenantId, now, fetchImpl, policy, params, summary } = options;
+  const { db, tenantId, now: fixedNow, fetchImpl, policy, params, summary } = options;
   if (!policy.generate) return;
-  const plants = await db.query<PlantDbRow & {
-    ts: Date | null; grid_status: NormalizedReading["gridStatus"] | null;
-    work_mode: NormalizedReading["workMode"] | null; raw: unknown;
-  }>(
-    `SELECT p.id,p.tenant_id,p.provider_account_id,p.provider_plant_id,p.name,p.kind,p.has_battery,p.city,p.timezone,p.created_at,
-      r.ts,r.grid_status,r.work_mode,r.raw
-      FROM monitor.plants p LEFT JOIN LATERAL (
-        SELECT ts,grid_status,work_mode,raw FROM monitor.readings WHERE plant_id=p.id ORDER BY ts DESC LIMIT 1
-      ) r ON true WHERE p.tenant_id=$1 AND p.active`, [tenantId]
-  );
-  const open = await db.query<{ id:string; plant_id:string; severity:OpenAlert["severity"]; status:OpenAlert["status"]; opened_at:Date; data: Record<string, unknown> }>(
-    `SELECT id,plant_id,severity,status,opened_at,data FROM monitor.alerts
-      WHERE tenant_id=$1 AND type='no_communication' AND status<>'resolvido'`,[tenantId]
-  );
+  const [plants, open] = await Promise.all([
+    db.query<PlantDbRow & {
+      ts: Date | null; grid_status: NormalizedReading["gridStatus"] | null;
+      work_mode: NormalizedReading["workMode"] | null; raw: unknown;
+      pv_w: string | number | null; load_w: string | number | null;
+      grid_w: string | number | null; battery_w: string | number | null;
+      battery_soc: string | number | null; grid_voltage_v: string | number | null;
+    }>(
+      `SELECT p.id,p.tenant_id,p.provider_account_id,p.provider_plant_id,p.name,p.kind,p.has_battery,p.city,p.timezone,p.created_at,
+        r.ts,r.pv_w,r.load_w,r.grid_w,r.battery_w,r.battery_soc,r.grid_voltage_v,r.grid_status,r.work_mode,r.raw
+        FROM monitor.plants p LEFT JOIN LATERAL (
+          SELECT ts,pv_w,load_w,grid_w,battery_w,battery_soc,grid_voltage_v,grid_status,work_mode,raw
+          FROM monitor.readings WHERE plant_id=p.id AND ts <= COALESCE($2::timestamptz,clock_timestamp())
+          ORDER BY ts DESC LIMIT 1
+        ) r ON true WHERE p.tenant_id=$1 AND p.active`, [tenantId, fixedNow?.toISOString() ?? null]
+    ),
+    db.query<{ id:string; plant_id:string; severity:OpenAlert["severity"]; status:OpenAlert["status"]; opened_at:Date; data: Record<string, unknown> }>(
+      `SELECT id,plant_id,severity,status,opened_at,data FROM monitor.alerts
+        WHERE tenant_id=$1 AND type='no_communication' AND status<>'resolvido'`,[tenantId]
+    )
+  ]);
+  const now = fixedNow ?? new Date();
   const byPlant = new Map<string, OpenAlert[]>();
   for (const a of open.rows) {
     const list = byPlant.get(a.plant_id) ?? [];
     list.push({id:a.id,type:"no_communication",severity:a.severity,status:a.status,openedAt:new Date(a.opened_at),data:a.data});
     byPlant.set(a.plant_id,list);
   }
+  const toOpen: Array<{plant: PlantDbRow; action: AlertOpenAction}> = [];
+  const toResolve: Array<{plant: PlantDbRow; action: AlertResolveAction}> = [];
+  const number = (value: string | number | null): number | null => {
+    if (value === null || (typeof value === "string" && !value.trim())) return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
   for (const p of plants.rows) {
     const recentReadings: NormalizedReading[] = p.ts ? [{
-      providerPlantId:p.provider_plant_id,ts:new Date(p.ts),pvW:null,loadW:null,gridW:null,
-      batteryW:null,batterySoc:null,gridVoltageV:null,gridStatus:p.grid_status ?? "unknown",
-      workMode:p.work_mode ?? "unknown",raw:p.raw,
+      providerPlantId:p.provider_plant_id,ts:new Date(p.ts),
+      pvW:number(p.pv_w),loadW:number(p.load_w),gridW:number(p.grid_w),
+      batteryW:number(p.battery_w),batterySoc:number(p.battery_soc),gridVoltageV:number(p.grid_voltage_v),
+      gridStatus:p.grid_status ?? "unknown",workMode:p.work_mode ?? "unknown",raw:p.raw,
     }] : [];
     const evaluation = evaluateCommunicationAlert({
       plant:{id:p.id,tenantId:p.tenant_id,name:p.name,kind:p.kind,hasBattery:p.has_battery,city:p.city,timezone:p.timezone},
       recentReadings,openAlerts:byPlant.get(p.id) ?? [],now,params,monitoringSince:p.created_at ? new Date(p.created_at) : null,
     });
-    for (const action of evaluation.toOpen) {
-      const result = await db.query<{id:string}>(
-        `INSERT INTO monitor.alerts (tenant_id,plant_id,type,severity,status,data)
-         VALUES ($1,$2,$3,$4,'aberto',$5) ON CONFLICT DO NOTHING RETURNING id`,
-        [tenantId,p.id,action.type,action.severity,JSON.stringify(action.data)]
-      );
-      const alertId = result.rows[0]?.id;
-      if (!alertId) continue;
-      summary.alertsOpened++;
-      if (policy.sendNotifications) await dispatchAlertNotifications({db,alertId,tenantId,plantId:p.id,plantName:p.name,timeZone:p.timezone,action,severity:action.severity,now,fetchImpl});
+    for (const action of evaluation.toOpen) toOpen.push({plant:p,action});
+    for (const action of evaluation.toResolve) if(action.alertId) toResolve.push({plant:p,action});
+  }
+  // A failed delivery must not prevent subsequent persisted incidents from
+  // being processed. Report failures separately from provider collection.
+  const notify = async (input: Parameters<typeof dispatchAlertNotifications>[0]) => {
+    try {
+      const result = await dispatchAlertNotifications(input);
+      if (result.failed > 0) summary.watchdogNotificationFailures = (summary.watchdogNotificationFailures ?? 0) + 1;
+    } catch {
+      summary.watchdogNotificationFailures = (summary.watchdogNotificationFailures ?? 0) + 1;
     }
-    for (const action of evaluation.toResolve) {
-      if (!action.alertId) continue;
-      const result = await db.query(
-        `UPDATE monitor.alerts SET status='resolvido',resolved_at=$2 WHERE id=$1 AND status<>'resolvido' RETURNING id`,
-        [action.alertId,now.toISOString()]
-      );
-      if (!result.rowCount) continue;
-      summary.alertsResolved++;
-      if(policy.sendNotifications && action.notifyRecovery) await dispatchAlertNotifications({db,alertId:action.alertId,tenantId,plantId:p.id,plantName:p.name,timeZone:p.timezone,action,severity:"info",now,fetchImpl});
+  };
+  // Only returned rows represent actual transitions. Preserve deduplication,
+  // tenant scope, notification identity and the existing per-alert policy check.
+  for (let i=0;i<toOpen.length;i+=UNNEST_CHUNK_SIZE) {
+    const batch=toOpen.slice(i,i+UNNEST_CHUNK_SIZE);
+    const result=await db.query<{id:string;plant_id:string}>(
+      `INSERT INTO monitor.alerts (tenant_id,plant_id,type,severity,status,data)
+       SELECT $1,p.id,'no_communication',x.severity,'aberto',x.data
+       FROM jsonb_to_recordset($2::jsonb) AS x(plant_id uuid,severity text,data jsonb)
+       JOIN monitor.plants p ON p.id=x.plant_id AND p.tenant_id=$1 AND p.active
+       ON CONFLICT DO NOTHING RETURNING id,plant_id`,
+      [tenantId,JSON.stringify(batch.map(({plant,action})=>({plant_id:plant.id,severity:action.severity,data:action.data})))]
+    );
+    summary.alertsOpened += result.rows.length;
+    if (!policy.sendNotifications) continue;
+    const byId=new Map(batch.map(item=>[item.plant.id,item]));
+    for (const row of result.rows) {
+      const item=byId.get(row.plant_id);
+      if (!item) continue;
+      const {plant:p,action}=item;
+      await notify({db,alertId:row.id,tenantId,plantId:p.id,plantName:p.name,timeZone:p.timezone,action,severity:action.severity,now,fetchImpl});
+    }
+  }
+  for (let i=0;i<toResolve.length;i+=UNNEST_CHUNK_SIZE) {
+    const batch=toResolve.slice(i,i+UNNEST_CHUNK_SIZE);
+    const result=await db.query<{id:string;plant_id:string}>(
+      `UPDATE monitor.alerts SET status='resolvido',resolved_at=$2
+       WHERE tenant_id=$1 AND type='no_communication' AND id=ANY($3::uuid[]) AND status<>'resolvido'
+       RETURNING id,plant_id`, [tenantId,now.toISOString(),batch.map(({action})=>action.alertId)]
+    );
+    summary.alertsResolved += result.rows.length;
+    if (!policy.sendNotifications) continue;
+    const byAlertId=new Map(batch.map(item=>[item.action.alertId,item]));
+    for (const row of result.rows) {
+      const item=byAlertId.get(row.id);
+      if (!item || item.plant.id!==row.plant_id || !item.action.notifyRecovery) continue;
+      const {plant:p,action}=item;
+      await notify({db,alertId:row.id,tenantId,plantId:p.id,plantName:p.name,timeZone:p.timezone,action,severity:"info",now,fetchImpl});
     }
   }
 }
@@ -1465,6 +1521,8 @@ export async function runCollector(options: {
     }
   }
 
+  const acquisitionMs = Date.now() - collectStartedMs;
+  const watchdogStartedMs = Date.now();
   signal?.throwIfAborted();
   // 4. The always-on scheduler runs this independently of the per-account jobs.
   // One-shot callers run it after their provider jobs, even if those fail.
@@ -1473,7 +1531,7 @@ export async function runCollector(options: {
     const policy = policiesByTenant.get(tenantId) ?? resolveAlertDeliveryPolicy({});
     if (!policy.generate) continue;
     await runCommunicationWatchdog({
-      db, tenantId, now, fetchImpl, policy, params: paramsByTenant.get(tenantId) ?? {}, summary,
+      db, tenantId, now: explicitNow ? now : undefined, fetchImpl, policy, params: paramsByTenant.get(tenantId) ?? {}, summary,
     });
     const snapshotsRes = await db.query<{
       plant_id: string;
@@ -1547,10 +1605,11 @@ export async function runCollector(options: {
       data: a.data,
     }));
 
+    const regionalNow = explicitNow ? now : new Date();
     const regEval = evaluateRegional({
       plantsByCity,
       openRegionalAlerts,
-      now,
+      now: regionalNow,
       params: paramsByTenant.get(tenantId) ?? {},
     });
 
@@ -1571,7 +1630,7 @@ export async function runCollector(options: {
           city: action.city,
           action,
           severity: action.severity,
-          now,
+          now: regionalNow,
           fetchImpl,
         });
       }
@@ -1581,7 +1640,7 @@ export async function runCollector(options: {
       if (!action.alertId) continue;
       const resolved = await db.query(
         `UPDATE monitor.alerts SET status = 'resolvido', resolved_at = $2 WHERE id = $1 AND status <> 'resolvido' RETURNING id`,
-        [action.alertId, now.toISOString()]
+        [action.alertId, regionalNow.toISOString()]
       );
       if (!resolved.rowCount) continue;
       summary.alertsResolved += 1;
@@ -1599,5 +1658,6 @@ export async function runCollector(options: {
   }
 
   summary.durationMs = Date.now() - collectStartedMs;
+  summary.phaseTimings = { acquisitionMs, watchdogMs: Date.now() - watchdogStartedMs };
   return summary;
 }

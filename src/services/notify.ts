@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import type { FetchLike } from "../domain/adapter.js";
+import { fetchWithTimeout } from "../providers/rate-limiter.js";
 import { getLocalMinutesOfDay } from "../domain/alerts/rules.js";
 import { resolveAlertDeliveryPolicy } from "../domain/alerts/policy.js";
 import { formatAlertMessage } from "../domain/notify/messages.js";
@@ -259,7 +260,7 @@ export async function dispatchAlertNotifications(
   let batchError: string | null = null;
 
   try {
-    const res = await fetchImpl(EXPO_PUSH_URL, {
+    const res = await fetchWithTimeout(fetchImpl, EXPO_PUSH_URL, {
       method: "POST",
       headers: {
         "content-type": "application/json",

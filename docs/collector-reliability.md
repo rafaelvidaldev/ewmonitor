@@ -27,3 +27,12 @@ Referências:
 ## Próximos critérios de aceitação em produção
 
 Medir por fabricante p50/p95 de intervalo entre leituras novas, tempo por conta, porcentagem de usinas recentes, falhas parciais, 429s, tentativas e horas sem dados. Testar indisponibilidade de fornecedor e Neon, reinício no meio de coleta e recuperação sem duplicação. Confirmar no aplicativo instalado, em uma usina autorizada, que a idade cresce sem novos dados e volta a zero apenas ao receber nova leitura. Os testes unitários não substituem este ensaio com hardware e APIs reais. Um sistema industrial não deve ser declarado infalível; a meta é falhar de forma explícita, recuperar automaticamente e não mostrar dado antigo como novo.
+
+
+## Correção do watchdog de comunicação (29/12/2026)
+
+A execução das 07h31 BRT registrou 163/163 usinas recentes, quatro integrações sem falhas, 126 alertas abertos e duração total de 253,8 s, embora a conta mais lenta (Fronius) tenha reportado 45,6 s. O watchdog anteriormente selecionava somente timestamp e estados operacionais: uma leitura válida de potência (inclusive 0 W) com estados desconhecidos podia parecer um payload vazio. Também usava o horário do começo da coleta para avaliar registros recebidos durante o próprio ciclo.
+
+O watchdog passa a avaliar as grandezas reais armazenadas, com timestamp limitado ao relógio do banco e avaliação após a consulta. A avaliação elétrica continua exigindo evidência temporal válida; não transformar horário de recepção em horário de medição. Aberturas e encerramentos de comunicação são persistidos em lotes limitados e escopados por empresa, notificando somente transições efetivamente retornadas pelo banco, com as políticas existentes. O envio Expo tem prazo de resposta, sem repetição automática. O resumo registra `phaseTimings.acquisitionMs` e `phaseTimings.watchdogMs` para separar o tempo de aquisição e monitoramento; o daemon registra o watchdog separadamente. A redução de round-trips é verificável em teste; a duração real deve ser medida nas próximas coletas, não presumida.
+
+A cadência do GitHub apresentou intervalos de 6h35 e 6h55. A correção de desempenho não corrige esse atraso de agendamento: o daemon permanente e o ensaio de 7 dias permanecem necessários.
